@@ -1,0 +1,24 @@
+# Build & virtual environments
+.build-venv/
+.venv/
+venv/
+build/
+dist/
+*.exe
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local user data & secrets
+*.db
+*.db-wal
+*.db-shm
+*secrets*.json
+.env
+
+# OS files
+.DS_Store
+Thumbs.db

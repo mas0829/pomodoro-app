@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+"""Application bootstrap: SQLite, Services, DeepSeek Agent, Monitor, Tray, UI."""
+
+import ctypes
+from datetime import datetime
+import sys
+from pathlib import Path
+from typing import Dict
+
+from PyQt6.QtCore import QTimer
+from PyQt6.QtGui import QAction, QIcon
+from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from .agent.engine import AgentEngine
+from .agent.llm_client import DeepSeekClient
+from .agent.tools import ToolExecutor
+from .core.monitor_rules import MonitorRuleEngine
+from .core.pomodoro_service import PomodoroService
+from .core.project_service import ProjectService
+from .core.task_service import TaskService
+from .gift_profile import format_app_title
+from .settings import Settings
+from .settings_dialog import SettingsDialog
+from .sound import SoundPlayer
+from .storage.db import SQLiteManager
+from .theme import build_qss, theme_names
+from .timer import Phase, TimerEngine
+from .ui import MainWindow
+
+PHASE_MESSAGE = {
+    Phase.FOCUS: "专注结束，休息一下吧 🍅",
+    Phase.SHORT_BREAK: "短休息结束，准备下一轮专注",
+    Phase.LONG_BREAK: "长休息结束，开始新一轮专注",
+}
+
+
+def _asset_dir() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass) / "pomodoro" / "assets"
+    return Path(__file__).parent / "assets"
+
+
+def _icon() -> QIcon:
+    asset_dir = _asset_dir()
+    for name in ("tomato.ico", "tomato.png"):
+        path = asset_dir / name
+        if path.exists():
+            return QIcon(str(path))
+    return QIcon()
+
+
+class TrayController:
+    """Owns the tray icon, its menu, desktop notifications, and theming."""
+
+    def __init__(self, app, window: MainWindow, engine: TimerEngine, settings: Settings) -> None:
+        self._app = app
+        self._window = window
+        self._engine = engine
+        self._settings = settings
+        self._sound = SoundPlayer(settings)
+
+        self._tray = QSystemTrayIcon(_icon(), self._window)
+        self.sync_branding()
+
+        menu = QMenu()
+        self._show_action = QAction("显示主窗口", self._window)
+        self._show_action.triggered.connect(self._show_window)
+        self._pause_action = QAction("暂停 / 继续", self._window)
+        self._pause_action.triggered.connect(self._engine.toggle_pause)
+
+        self._theme_menu = menu.addMenu("切换皮肤")
+        self._theme_actions: Dict[str, QAction] = {}
+        for key, name in theme_names():
+            action = QAction(name, self._window, checkable=True)
+            action.setChecked(key == self._settings.theme)
+            action.triggered.connect(lambda checked, k=key: self._switch_theme(k))
+            self._theme_actions[key] = action
+            self._theme_menu.addAction(action)
+
+        self._settings_action = QAction("偏好与模型设置…", self._window)
+        self._settings_action.triggered.connect(self.open_settings)
+        self._quit_action = QAction("退出", self._window)
+        self._quit_action.triggered.connect(self._quit)
+
+        for action in (
+            self._show_action,
+            self._pause_action,
+            self._settings_action,
+            self._quit_action,
+        ):
+            menu.addAction(action)
+
+        self._tray.setContextMenu(menu)
+        self._tray.activated.connect(self._on_activated)
+
+        self._engine.phase_finished.connect(self._notify)
+        self._window.theme_changed.connect(self._sync_theme_from_ui)
+        self._window.branding_changed.connect(self.sync_branding)
+
+    def show(self) -> None:
+        self._tray.show()
+
+    def _on_activated(self, reason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self._show_window()
+
+    def _show_window(self) -> None:
+        self._window.show_from_tray()
+
+    def _close_to_tray(self, event) -> None:
+        if self._tray.isVisible():
+            self._window.hide()
+            event.ignore()
+        else:
+            self._window.hide_capsule()
+            event.accept()
+
+    def _quit(self) -> None:
+        self._window.hide_capsule()
+        self._tray.hide()
+        self._app.quit()
+
+    def _app_title(self) -> str:
+        return format_app_title(str(self._settings.user_name or "").strip())
+
+    def sync_branding(self) -> None:
+        self._tray.setToolTip(self._app_title())
+
+    def _notify(self, phase: Phase) -> None:
+        message = PHASE_MESSAGE.get(phase, "阶段结束")
+        self._sound.play()
+        if self._tray.isVisible():
+            self._tray.showMessage(
+                self._app_title(),
+                message,
+                QSystemTrayIcon.MessageIcon.Information,
+                4000,
+            )
+
+    def notify_proactive_alert(self, title: str) -> None:
+        if self._tray.isVisible() and not self._window.isVisible():
+            self._tray.showMessage(
+                f"{self._app_title()} · {title}",
+                "右侧 AI 助手为你准备了一条新建议，点击打开查看。",
+                QSystemTrayIcon.MessageIcon.Information,
+                5000,
+            )
+
+    def _switch_theme(self, key: str) -> None:
+        self._settings.set("theme", key)
+        self._apply_theme()
+        self._sync_checks(key)
+        self._window.refresh_theme_icons()
+
+    def _sync_theme_from_ui(self, key: str) -> None:
+        self._apply_theme()
+        self._sync_checks(key)
+
+    def _sync_checks(self, active_key: str) -> None:
+        for k, action in self._theme_actions.items():
+            action.setChecked(k == active_key)
+
+    def open_settings(self) -> None:
+        dialog = SettingsDialog(self._settings, self._window)
+        if dialog.exec():
+            self._apply_theme()
+            self._sync_checks(self._settings.theme)
+            self.sync_branding()
+            self._window.sync_from_settings()
+            self._window.dial.update()
+
+    def _apply_theme(self) -> None:
+        self._app.setStyleSheet(build_qss(self._settings.theme))
+
+
+def main() -> None:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "ApplePomodoro.Desktop.App.1"
+            )
+        except Exception:
+            pass
+
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    app_icon = _icon()
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
+
+    settings = Settings()
+    app.setApplicationName(format_app_title(str(settings.user_name or "").strip()))
+    db = SQLiteManager()
+    db.migrate_legacy_json()
+
+    task_service = TaskService(db)
+    task_service.purge_expired_trash(retention_days=3)
+    project_service = ProjectService(db)
+    pomodoro_service = PomodoroService(db)
+    monitor = MonitorRuleEngine(task_service, pomodoro_service, settings.as_dict)
+    timer_engine = TimerEngine(settings, pomodoro_service=pomodoro_service)
+
+    llm_client = DeepSeekClient(
+        api_key_getter=settings.get_api_key,
+        base_url=str(settings.llm_base_url),
+        default_model=str(settings.llm_default_model),
+        reasoner_model=str(settings.llm_reasoner_model),
+        timeout_seconds=int(settings.llm_timeout_seconds),
+        max_retries=int(settings.llm_max_retries),
+    )
+
+    window = MainWindow(
+        timer_engine=timer_engine,
+        task_service=task_service,
+        pomodoro_service=pomodoro_service,
+        settings=settings,
+        project_service=project_service,
+    )
+    if not app_icon.isNull():
+        window.setWindowIcon(app_icon)
+
+    tool_executor = ToolExecutor(
+        task_service=task_service,
+        pomodoro_service=pomodoro_service,
+        on_data_changed=window.worker_emit_data_changed,
+        on_start_pomodoro=window.worker_emit_start_pomodoro,
+        confirm_callback=window.worker_request_confirm,
+        project_service=project_service,
+    )
+    agent_engine = AgentEngine(
+        llm_client=llm_client,
+        tool_executor=tool_executor,
+        task_service=task_service,
+        user_name_getter=lambda: str(settings.user_name or "").strip(),
+    )
+    window.set_agent_engine(agent_engine)
+
+    tray = TrayController(app, window, timer_engine, settings)
+    window._on_open_settings_cb = tray.open_settings
+    window.set_close_handler(tray._close_to_tray)
+
+    def _handle_monitor_event(ev):
+        window.trigger_proactive_event(ev)
+        tray.notify_proactive_alert(ev.get("title", "主动提醒"))
+
+    def _on_aborted(record):
+        ev = monitor.on_pomodoro_aborted(record)
+        if ev is not None:
+            _handle_monitor_event(ev)
+
+    def _on_phase_changed(phase: Phase):
+        if phase != Phase.FOCUS:
+            for ev in monitor.flush_pending():
+                _handle_monitor_event(ev)
+
+    last_purge_at = datetime.now()
+
+    def _on_scheduled_tick():
+        nonlocal last_purge_at
+        now_dt = datetime.now()
+        window.sync_time_context(now=now_dt)
+        if (now_dt - last_purge_at).total_seconds() >= 3600:
+            last_purge_at = now_dt
+            if task_service.purge_expired_trash(retention_days=3, now=now_dt) > 0:
+                window.refresh_all()
+        for ev in monitor.check_scheduled(now=now_dt):
+            _handle_monitor_event(ev)
+
+    timer_engine.focus_aborted.connect(_on_aborted)
+    timer_engine.phase_changed.connect(_on_phase_changed)
+
+    monitor_timer = QTimer(app)
+    monitor_timer.setInterval(60_000)
+    monitor_timer.timeout.connect(_on_scheduled_tick)
+    monitor_timer.start()
+
+    tray._apply_theme()
+    tray.show()
+    window.show()
+    QTimer.singleShot(250, window.maybe_show_welcome_once)
+
+    sys.exit(app.exec())

@@ -1,0 +1,3 @@
+PyQt6>=6.6
+openai>=1.50
+pytest>=7.0
