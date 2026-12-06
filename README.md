@@ -1,4 +1,4 @@
-# 小李AI番茄钟（PyQt6 + DeepSeek 番茄钟与每日事项智能体）
+# 小李AI番茄钟（每日事项智能体）
 
 基于 [SDD_PyQt_DeepSeek_番茄钟与事项智能体_spec.md](../SDD_PyQt_DeepSeek_番茄钟与事项智能体_spec.md) 升级改造的桌面端专注与智能体应用：在保留自绘番茄表盘、合成提示音、每日一句与系统托盘的基础上，引入 **SQLite WAL 持久化**、**DeepSeek 双档智能体**（`deepseek-chat` / `deepseek-reasoner`）与 **3 条零成本本地守门监测规则**。
 
