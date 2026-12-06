@@ -6,10 +6,10 @@ import ctypes
 from datetime import datetime
 import sys
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List
 
 from PyQt6.QtCore import QTimer
-from PyQt6.QtGui import QAction, QIcon
+from PyQt6.QtGui import QAction, QFont, QFontDatabase, QIcon
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .agent.engine import AgentEngine
@@ -49,6 +49,27 @@ def _icon() -> QIcon:
         if path.exists():
             return QIcon(str(path))
     return QIcon()
+
+
+def _load_bundled_fonts(app: QApplication) -> List[str]:
+    """Load bundled UI font files and set the primary family on QApplication."""
+    font_dir = _asset_dir() / "fonts"
+    if not font_dir.exists():
+        return []
+    font_files = sorted(font_dir.glob("*.ttf")) + sorted(font_dir.glob("*.otf"))
+    families: List[str] = []
+    for font_path in font_files:
+        fid = QFontDatabase.addApplicationFont(str(font_path))
+        if fid < 0:
+            continue
+        for fam in QFontDatabase.applicationFontFamilies(fid):
+            if fam and fam not in families:
+                families.append(fam)
+    if families:
+        base_font = QFont(families[0])
+        base_font.setPixelSize(13)
+        app.setFont(base_font)
+    return families
 
 
 class TrayController:
@@ -185,6 +206,7 @@ def main() -> None:
             pass
 
     app = QApplication(sys.argv)
+    _load_bundled_fonts(app)
     app.setQuitOnLastWindowClosed(False)
     app_icon = _icon()
     if not app_icon.isNull():

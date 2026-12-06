@@ -27,8 +27,18 @@ from PyQt6.QtWidgets import QWidget
 def _default_font_family():
     """Resolve a reliable UI font with fallback."""
     families = QFontDatabase.families()
-    for preferred in ("Segoe UI", "Microsoft YaHei", "PingFang SC",
-                      "Helvetica Neue", "Arial"):
+    for preferred in (
+        "MiSans",
+        "HarmonyOS Sans SC",
+        "PingFang SC",
+        "Segoe UI Variable Display",
+        "Segoe UI Variable",
+        "Segoe UI",
+        "Microsoft YaHei UI",
+        "Microsoft YaHei",
+        "Helvetica Neue",
+        "Arial",
+    ):
         if preferred in families:
             return preferred
     return ""
@@ -195,9 +205,10 @@ class TomatoDial(QWidget):
         else:
             text_color = QColor(t["text"])
         painter.setPen(text_color)
-        font = QFont(self._font_family if self._font_family else "")
-        font.setPixelSize(int(radius * 0.62))
-        font.setWeight(QFont.Weight.DemiBold)
+        font = QFont(self._font_family if self._font_family else _default_font_family())
+        font.setPixelSize(int(radius * 0.56))
+        font.setWeight(QFont.Weight.Normal)
+        font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 102)
         painter.setFont(font)
         painter.drawText(
             body_rect, Qt.AlignmentFlag.AlignCenter, self._time_text

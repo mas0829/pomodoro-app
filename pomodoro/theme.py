@@ -175,7 +175,7 @@ def build_qss(key: str) -> str:
     QWidget {{
         background-color: {t['window_bg']};
         color: {t['text']};
-        font-family: "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        font-family: "MiSans", "HarmonyOS Sans SC", "PingFang SC", "Segoe UI Variable", "Microsoft YaHei UI", sans-serif;
         font-size: 13px;
     }}
     QFrame#cardPanel, QWidget#cardPanel {{
@@ -197,8 +197,8 @@ def build_qss(key: str) -> str:
     }}
     QLabel#greetingTitle {{
         color: {t['text']};
-        font-size: 20px;
-        font-weight: 600;
+        font-size: 17px;
+        font-weight: 500;
         background: transparent;
     }}
     QPushButton#greetingTitleBtn {{
@@ -206,8 +206,8 @@ def build_qss(key: str) -> str:
         border: none;
         border-radius: 6px;
         color: {t['text']};
-        font-size: 18px;
-        font-weight: 600;
+        font-size: 16px;
+        font-weight: 500;
         padding: 0px 2px 0px 0px;
         text-align: left;
     }}
@@ -224,8 +224,8 @@ def build_qss(key: str) -> str:
         border: none;
         border-radius: 6px;
         color: {t['text']};
-        font-size: 18px;
-        font-weight: 600;
+        font-size: 16px;
+        font-weight: 500;
         padding: 0px 4px;
         text-align: left;
     }}
@@ -253,8 +253,8 @@ def build_qss(key: str) -> str:
         border: 1px solid {t['accent']};
         border-radius: 6px;
         padding: 0px 6px;
-        font-size: 18px;
-        font-weight: 600;
+        font-size: 16px;
+        font-weight: 500;
     }}
     QLabel#greetingSubline {{
         color: {t['muted']};
@@ -270,7 +270,7 @@ def build_qss(key: str) -> str:
         border-radius: 10px;
         padding: 5px 11px;
         font-size: 13px;
-        font-weight: 500;
+        font-weight: 400;
     }}
     QPushButton#companionToggleBtn:hover {{
         background-color: {t['surface_hover']};
@@ -281,7 +281,7 @@ def build_qss(key: str) -> str:
         background-color: {t['surface_subtle']};
         border: 1px solid {t['border']};
         color: {t['text']};
-        font-weight: 600;
+        font-weight: 500;
     }}
     QPushButton#companionToggleBtn:checked:hover {{
         background-color: {t['surface_hover']};
@@ -309,8 +309,8 @@ def build_qss(key: str) -> str:
     }}
     QLabel#chatHeaderTitle {{
         color: {t['text']};
-        font-size: 15px;
-        font-weight: 600;
+        font-size: 14px;
+        font-weight: 500;
         background: transparent;
     }}
     QLabel#chatHint {{
@@ -322,20 +322,20 @@ def build_qss(key: str) -> str:
     QLabel#phaseLabel {{
         color: {t['muted']};
         font-size: 13px;
-        font-weight: 600;
+        font-weight: 500;
         background: transparent;
     }}
     QLabel#focusBanner {{
-        color: {t['text']};
-        font-size: 15px;
-        font-weight: 600;
+        color: {t['muted']};
+        font-size: 13px;
+        font-weight: 400;
         background: transparent;
-        padding: 2px 6px;
+        padding: 2px 4px;
     }}
     QLabel#focusBannerActive {{
         color: {t['accent']};
-        font-size: 15px;
-        font-weight: 600;
+        font-size: 14px;
+        font-weight: 500;
         background: transparent;
         padding: 2px 6px;
     }}
@@ -345,8 +345,8 @@ def build_qss(key: str) -> str:
         border: none;
         border-radius: 8px;
         padding: 2px 8px;
-        font-size: 15px;
-        font-weight: 600;
+        font-size: 14px;
+        font-weight: 500;
     }}
     QPushButton#focusTargetBtn:hover {{
         background-color: {t['surface_hover']};
@@ -358,7 +358,7 @@ def build_qss(key: str) -> str:
     QLabel#groupHeaderLabel {{
         color: {t['muted']};
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 500;
         background: transparent;
         padding: 4px 6px 2px 6px;
     }}
@@ -382,13 +382,72 @@ def build_qss(key: str) -> str:
         border-radius: 7px;
         padding: 2px 8px;
         font-size: 11px;
-        font-weight: 600;
+        font-weight: 500;
     }}
     QFrame#todoRowActive {{
         background-color: {t['surface_subtle']};
         border: none;
         border-left: 3px solid {t['accent']};
         border-radius: 8px;
+    }}
+    QPushButton#flatTabBtn {{
+        background-color: transparent;
+        color: {t['muted']};
+        border: none;
+        border-radius: 8px;
+        padding: 3px 8px;
+        font-size: 14px;
+        font-weight: 400;
+    }}
+    QPushButton#flatTabBtn:hover {{
+        background-color: {t['surface_hover']};
+        color: {t['text']};
+    }}
+    QPushButton#flatTabBtn:pressed {{
+        background-color: {t['surface_pressed']};
+    }}
+    QPushButton#flatTabBtnActive {{
+        background-color: transparent;
+        color: {t['text']};
+        border: none;
+        border-radius: 8px;
+        padding: 3px 8px;
+        font-size: 14px;
+        font-weight: 500;
+    }}
+    QPushButton#flatTabBtnActive:hover {{
+        background-color: {t['surface_hover']};
+    }}
+    QPushButton#flatTabBtnActive:pressed {{
+        background-color: {t['surface_pressed']};
+    }}
+    QPushButton#subpageBackBtn {{
+        background-color: transparent;
+        color: {t['accent']};
+        border: none;
+        border-radius: 7px;
+        padding: 3px 8px 3px 4px;
+        font-size: 13px;
+        font-weight: 500;
+    }}
+    QPushButton#subpageBackBtn:hover {{
+        background-color: {t['surface_hover']};
+    }}
+    QPushButton#subpageBackBtn:pressed {{
+        background-color: {t['surface_pressed']};
+    }}
+    QLabel#subpageTitle {{
+        color: {t['text']};
+        font-size: 14px;
+        font-weight: 500;
+        background: transparent;
+        padding-left: 2px;
+    }}
+    QLabel#subpageDivider {{
+        color: {t['border']};
+        font-size: 13px;
+        background: transparent;
+        padding: 0px 2px;
     }}
     QPushButton#viewSwitcherBtn {{
         background-color: transparent;
@@ -431,15 +490,16 @@ def build_qss(key: str) -> str:
     }}
     QPushButton#moreDotsBtn {{
         background-color: transparent;
-        color: {t['text']};
+        color: {t['muted']};
         border: none;
         border-radius: 7px;
-        padding: 1px 8px;
-        font-size: 18px;
-        font-weight: 700;
+        padding: 2px 8px;
+        font-size: 15px;
+        font-weight: 500;
     }}
     QPushButton#moreDotsBtn:hover {{
         background-color: {t['surface_hover']};
+        color: {t['text']};
     }}
     QPushButton#moreDotsBtn:pressed {{
         background-color: {t['surface_pressed']};
@@ -467,9 +527,10 @@ def build_qss(key: str) -> str:
     QLabel#quoteLabel {{
         color: {t['muted']};
         font-size: 12px;
+        font-weight: 400;
         background: transparent;
         border-radius: 8px;
-        padding: 6px 10px;
+        padding: 6px 12px;
     }}
     QLabel#quoteLabel:hover {{
         color: {t['text']};
@@ -499,9 +560,9 @@ def build_qss(key: str) -> str:
         background-color: {t['accent']};
         color: #FFFFFF;
         border: none;
-        border-radius: 9px;
-        padding: 7px 16px;
-        font-weight: 600;
+        border-radius: 10px;
+        padding: 7px 20px;
+        font-weight: 500;
     }}
     QPushButton#primaryButton:hover {{
         background-color: {t['accent_hover']};
@@ -581,7 +642,7 @@ def build_qss(key: str) -> str:
         background-color: {t['badge_bg']};
         color: {t['accent']};
         border-color: {t['accent']};
-        font-weight: 600;
+        font-weight: 500;
     }}
     QPushButton#chipButton {{
         background-color: {t['surface_subtle']};
@@ -660,7 +721,7 @@ def build_qss(key: str) -> str:
         border-radius: 7px;
         padding: 2px 7px;
         font-size: 11px;
-        font-weight: 600;
+        font-weight: 500;
     }}
     QLabel#highPrioTag {{
         background-color: {t['high_bg']};
@@ -668,7 +729,7 @@ def build_qss(key: str) -> str:
         border-radius: 7px;
         padding: 2px 7px;
         font-size: 11px;
-        font-weight: 600;
+        font-weight: 500;
     }}
     QLabel#pomoBadge {{
         background-color: {t['pomo_bg']};
@@ -676,7 +737,7 @@ def build_qss(key: str) -> str:
         border-radius: 7px;
         padding: 2px 7px;
         font-size: 11px;
-        font-weight: 600;
+        font-weight: 500;
     }}
     QLabel#completedTimeLabel {{
         color: {t['muted']};
@@ -732,15 +793,48 @@ def build_qss(key: str) -> str:
         background-color: {t['accent']};
         border-radius: 3px;
     }}
+    QPushButton#projectCardPrimaryBtn {{
+        background-color: {t['surface_subtle']};
+        color: {t['text']};
+        border: 1px solid transparent;
+        border-radius: 7px;
+        padding: 3px 9px;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+    QPushButton#projectCardPrimaryBtn:hover {{
+        background-color: {t['surface_hover']};
+        border-color: {t['border']};
+        color: {t['text']};
+    }}
+    QPushButton#projectCardPrimaryBtn:pressed {{
+        background-color: {t['surface_pressed']};
+    }}
+    QPushButton#projectCardGhostBtn {{
+        background-color: transparent;
+        color: {t['muted']};
+        border: none;
+        border-radius: 7px;
+        padding: 3px 7px;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+    QPushButton#projectCardGhostBtn:hover {{
+        background-color: {t['surface_hover']};
+        color: {t['text']};
+    }}
+    QPushButton#projectCardGhostBtn:pressed {{
+        background-color: {t['surface_pressed']};
+    }}
     QLabel#breakCardTitle {{
         font-size: 13px;
-        font-weight: 600;
+        font-weight: 500;
         color: {t['break_accent']};
         background: transparent;
     }}
     QLabel#breakTimeLabel {{
-        font-size: 44px;
-        font-weight: 600;
+        font-size: 42px;
+        font-weight: 400;
         color: {t['text']};
         background: transparent;
         padding: 2px 0px;
@@ -758,7 +852,7 @@ def build_qss(key: str) -> str:
     }}
     QLabel#breakStripTitle {{
         font-size: 13px;
-        font-weight: 600;
+        font-weight: 500;
         color: {t['break_accent']};
         background: transparent;
     }}
@@ -790,7 +884,7 @@ def build_qss(key: str) -> str:
     QLabel#dateGroupHeader {{
         color: {t['muted']};
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 500;
         background: transparent;
         padding: 4px 4px 2px 4px;
     }}
@@ -930,7 +1024,7 @@ def build_qss(key: str) -> str:
         min-height: 24px;
         padding: 4px 13px;
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 500;
     }}
     QPushButton#composerSendBtn:hover {{
         background-color: {t['accent_hover']};
@@ -960,7 +1054,7 @@ def build_qss(key: str) -> str:
     }}
     QLabel#actionHeader {{
         font-size: 11px;
-        font-weight: 600;
+        font-weight: 500;
         color: {t['muted']};
         background: transparent;
         padding-top: 2px;
@@ -972,7 +1066,7 @@ def build_qss(key: str) -> str:
         border-radius: 8px;
         padding: 6px 12px;
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 500;
         text-align: left;
     }}
     QPushButton#actionPrimaryBtn:hover {{
@@ -1049,8 +1143,8 @@ def build_qss(key: str) -> str:
     }}
     QLabel#focusCapsuleText {{
         color: {t['text']};
-        font-size: 14px;
-        font-weight: 600;
+        font-size: 13px;
+        font-weight: 500;
         background: transparent;
     }}
     QPushButton#hoverIconBtn {{
@@ -1085,13 +1179,13 @@ def build_qss(key: str) -> str:
     QLabel#welcomeEyebrow {{
         color: {t['accent']};
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 500;
         background: transparent;
     }}
     QLabel#welcomeTitle {{
         color: {t['text']};
-        font-size: 21px;
-        font-weight: 600;
+        font-size: 19px;
+        font-weight: 500;
         background: transparent;
     }}
     QLabel#welcomeBody {{

@@ -222,8 +222,8 @@ class _TodoRowWidget(QFrame):
             self.setObjectName("todoRow")
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 5, 6, 5)
-        layout.setSpacing(6)
+        layout.setContentsMargins(10, 6, 8, 6)
+        layout.setSpacing(8)
 
         if is_child:
             indent = QLabel("↳")
@@ -335,8 +335,8 @@ class _HistoryRowWidget(QWidget):
         self.setObjectName("historyRow")
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 5, 6, 5)
-        layout.setSpacing(6)
+        layout.setContentsMargins(10, 6, 8, 6)
+        layout.setSpacing(8)
 
         title_lbl = QLabel(f"✓ {task['title']}")
         title_lbl.setStyleSheet("background: transparent;")
@@ -381,8 +381,8 @@ class _TrashRowWidget(QWidget):
         self.setObjectName("trashRow")
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 5, 6, 5)
-        layout.setSpacing(6)
+        layout.setContentsMargins(10, 6, 8, 6)
+        layout.setSpacing(8)
 
         orig_label = "已完成" if task["status"] == "done" else "待办"
         title_lbl = QLabel(task["title"])
@@ -430,10 +430,13 @@ class _ProjectCardWidget(QFrame):
         super().__init__(parent)
         self.project_id = int(project["id"])
         self.setObjectName("projectCard")
+        self._copy_feedback_timer = QTimer(self)
+        self._copy_feedback_timer.setSingleShot(True)
+        self._copy_feedback_timer.timeout.connect(self._restore_more_btn)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(14, 11, 14, 11)
+        layout.setSpacing(6)
 
         # Header
         hdr = QHBoxLayout()
@@ -445,7 +448,7 @@ class _ProjectCardWidget(QFrame):
         hdr.addWidget(dot)
 
         name_lbl = QLabel(str(project["name"]))
-        name_lbl.setStyleSheet("font-size: 14px; font-weight: 600; background: transparent;")
+        name_lbl.setStyleSheet("font-size: 14px; font-weight: 500; background: transparent;")
         hdr.addWidget(name_lbl)
 
         status = project.get("status", "active")
@@ -467,7 +470,7 @@ class _ProjectCardWidget(QFrame):
             notes_lbl.setStyleSheet("font-size: 12px; color: #6E6E73; background: transparent;")
             layout.addWidget(notes_lbl)
 
-        # Progress bar + real focus time
+        # Progress bar + compact single-line footer (stats + direct actions + overflow menu)
         total = int(project.get("total_tasks") or 0)
         done = int(project.get("done_tasks") or 0)
         pomos = int(project.get("completed_pomodoros") or 0)
@@ -479,12 +482,6 @@ class _ProjectCardWidget(QFrame):
         pbar.setRange(0, max(1, total))
         pbar.setValue(done if total > 0 else 0)
         layout.addWidget(pbar)
-
-        stats_lbl = QLabel(
-            f"完成 {done}/{total} 项 · 🍅 {pomos} 颗 · 累计专注 {mins} 分钟"
-        )
-        stats_lbl.setStyleSheet("font-size: 12px; color: #6E6E73; background: transparent;")
-        layout.addWidget(stats_lbl)
 
         # External doc links (Yinxiang / Tencent Docs / Web)
         links = project.get("links") or []
@@ -505,44 +502,69 @@ class _ProjectCardWidget(QFrame):
             links_row.addStretch()
             layout.addLayout(links_row)
 
-        # Actions
-        act_row = QHBoxLayout()
-        act_row.setSpacing(6)
+        footer_row = QHBoxLayout()
+        footer_row.setContentsMargins(0, 0, 0, 0)
+        footer_row.setSpacing(4)
 
-        filter_btn = QPushButton("筛选待办")
-        filter_btn.setObjectName("toolbarBtn")
-        filter_btn.clicked.connect(lambda: self.filter_clicked.emit(self.project_id))
-        act_row.addWidget(filter_btn)
-
-        copy_btn = QPushButton("复制战报")
-        copy_btn.setObjectName("applePillSelect")
-        copy_btn.setToolTip("生成 Markdown 进展战报并复制到剪贴板，可直接粘贴到印象笔记或腾讯文档")
-        copy_btn.clicked.connect(
-            lambda checked=False, b=copy_btn: self.copy_report_clicked.emit(
-                self.project_id, b
-            )
+        stats_lbl = QLabel(
+            f"完成 {done}/{total} 项 · 🍅 {pomos} 颗 · 专注 {mins} 分钟"
         )
-        act_row.addWidget(copy_btn)
+        stats_lbl.setMinimumWidth(0)
+        stats_lbl.setStyleSheet("font-size: 12px; color: #6E6E73; background: transparent;")
+        footer_row.addWidget(stats_lbl, alignment=Qt.AlignmentFlag.AlignVCenter)
+        footer_row.addStretch()
 
-        ai_btn = QPushButton("AI 写周报")
-        ai_btn.setObjectName("toolbarBtn")
-        ai_btn.clicked.connect(lambda: self.weekly_report_clicked.emit(self.project_id))
-        act_row.addWidget(ai_btn)
-
-        act_row.addStretch()
+        filter_btn = QPushButton("查看待办")
+        filter_btn.setObjectName("projectCardPrimaryBtn")
+        filter_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        filter_btn.setToolTip("在「待办」中仅看该项目的事项")
+        filter_btn.clicked.connect(lambda: self.filter_clicked.emit(self.project_id))
+        footer_row.addWidget(filter_btn)
 
         edit_btn = QPushButton("编辑")
-        edit_btn.setObjectName("toolbarBtn")
+        edit_btn.setObjectName("projectCardGhostBtn")
+        edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         edit_btn.clicked.connect(lambda: self.edit_clicked.emit(self.project_id))
-        act_row.addWidget(edit_btn)
+        footer_row.addWidget(edit_btn)
 
-        del_btn = QPushButton("×")
-        del_btn.setObjectName("rowDeleteBtn")
-        del_btn.setToolTip("删除项目（保留历史任务与专注时长记录）")
-        del_btn.clicked.connect(lambda: self.delete_clicked.emit(self.project_id))
-        act_row.addWidget(del_btn)
+        self._more_btn = QPushButton("⋯")
+        self._more_btn.setObjectName("projectCardGhostBtn")
+        self._more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._more_btn.setToolTip("复制战报、AI 写周报、删除项目")
+        self._more_btn.clicked.connect(self._open_more_menu)
+        footer_row.addWidget(self._more_btn)
 
-        layout.addLayout(act_row)
+        layout.addLayout(footer_row)
+
+    def _open_more_menu(self) -> None:
+        menu = QMenu(self)
+        act_copy = QAction("复制进展战报", menu)
+        act_copy.triggered.connect(
+            lambda checked=False: self.copy_report_clicked.emit(self.project_id, self)
+        )
+        menu.addAction(act_copy)
+
+        act_ai = QAction("AI 写周报", menu)
+        act_ai.triggered.connect(
+            lambda checked=False: self.weekly_report_clicked.emit(self.project_id)
+        )
+        menu.addAction(act_ai)
+
+        menu.addSeparator()
+        act_del = QAction("删除项目", menu)
+        act_del.triggered.connect(
+            lambda checked=False: self.delete_clicked.emit(self.project_id)
+        )
+        menu.addAction(act_del)
+
+        menu.exec(self._more_btn.mapToGlobal(self._more_btn.rect().bottomLeft()))
+
+    def flash_copied(self) -> None:
+        self._more_btn.setText("✓ 已复制")
+        self._copy_feedback_timer.start(1800)
+
+    def _restore_more_btn(self) -> None:
+        self._more_btn.setText("⋯")
 
 
 class MainWindow(QWidget):
@@ -576,6 +598,7 @@ class MainWindow(QWidget):
         self._pending_agent_queue: List[Dict[str, Any]] = []
         self._has_unread_alert = False
         self._current_tab = 0
+        self._last_main_tab = 0
         self._todo_count = 0
         self._project_count = 0
         self._trash_count = 0
@@ -664,7 +687,7 @@ class MainWindow(QWidget):
         left_card.setObjectName("cardPanel")
         self._left_card = left_card
         left_layout = QVBoxLayout(left_card)
-        left_layout.setContentsMargins(22, 18, 22, 16)
+        left_layout.setContentsMargins(24, 20, 24, 18)
         left_layout.setSpacing(12)
 
         # Top Bar (hidden during focused mini-window mode)
@@ -935,20 +958,102 @@ class MainWindow(QWidget):
         grabber_row.addStretch()
         task_section_layout.addLayout(grabber_row)
 
-        # Apple-style Single Title View Switcher (Right Side Clean & Empty)
-        tab_bar = QHBoxLayout()
-        tab_bar.setContentsMargins(0, 0, 0, 0)
-        tab_bar.setSpacing(4)
+        # Flat 2-Tab Header (待办 / 项目) + Right '⋯' Overflow + Sub-page iOS Back Bar
+        self.main_tab_bar_widget = QWidget()
+        self.main_tab_bar_widget.setObjectName("transparentContainer")
+        main_nav_layout = QHBoxLayout(self.main_tab_bar_widget)
+        main_nav_layout.setContentsMargins(0, 0, 0, 0)
+        main_nav_layout.setSpacing(4)
 
-        self.view_switcher_btn = QPushButton("此刻 ▾")
-        self.view_switcher_btn.setObjectName("viewSwitcherBtn")
-        self.view_switcher_btn.setFlat(True)
-        self.view_switcher_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.view_switcher_btn.setToolTip("点击切换视图或清空待办")
-        self.view_switcher_btn.clicked.connect(self._on_view_switcher_clicked)
-        tab_bar.addWidget(self.view_switcher_btn)
-        tab_bar.addStretch()
-        task_section_layout.addLayout(tab_bar)
+        self.todo_tab_btn = QPushButton("待办")
+        self.todo_tab_btn.setObjectName("flatTabBtnActive")
+        self.todo_tab_btn.setFlat(True)
+        self.todo_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.todo_tab_btn.setToolTip("查看当前待办清单")
+        self.todo_tab_btn.clicked.connect(lambda: self._switch_task_tab(0))
+        main_nav_layout.addWidget(self.todo_tab_btn)
+
+        self.projects_tab_btn = QPushButton("项目")
+        self.projects_tab_btn.setObjectName("flatTabBtn")
+        self.projects_tab_btn.setFlat(True)
+        self.projects_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.projects_tab_btn.setToolTip("管理项目、目标与关联文档")
+        self.projects_tab_btn.clicked.connect(lambda: self._switch_task_tab(1))
+        main_nav_layout.addWidget(self.projects_tab_btn)
+
+        main_nav_layout.addStretch()
+
+        self.projects_tab_actions = QWidget()
+        self.projects_tab_actions.setObjectName("transparentContainer")
+        pta_layout = QHBoxLayout(self.projects_tab_actions)
+        pta_layout.setContentsMargins(0, 0, 0, 0)
+        pta_layout.setSpacing(6)
+
+        self.show_archived_projects_btn = QPushButton("显示已归档")
+        self.show_archived_projects_btn.setObjectName("appleTogglePill")
+        self.show_archived_projects_btn.setCheckable(True)
+        self.show_archived_projects_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.show_archived_projects_btn.toggled.connect(
+            lambda _c: self._refresh_projects_list()
+        )
+        pta_layout.addWidget(self.show_archived_projects_btn)
+
+        new_proj_btn = QPushButton("+ 新建项目")
+        new_proj_btn.setObjectName("applePillSelect")
+        new_proj_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        new_proj_btn.clicked.connect(self._on_create_project)
+        pta_layout.addWidget(new_proj_btn)
+
+        self.projects_tab_actions.setVisible(False)
+        main_nav_layout.addWidget(
+            self.projects_tab_actions, alignment=Qt.AlignmentFlag.AlignVCenter
+        )
+
+        self.more_actions_btn = QPushButton("⋯")
+        self.more_actions_btn.setObjectName("moreDotsBtn")
+        self.more_actions_btn.setFlat(True)
+        self.more_actions_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more_actions_btn.setToolTip("已完成记录、回收站与待办清理")
+        self.more_actions_btn.clicked.connect(self._on_more_actions_clicked)
+        main_nav_layout.addWidget(
+            self.more_actions_btn, alignment=Qt.AlignmentFlag.AlignVCenter
+        )
+        task_section_layout.addWidget(self.main_tab_bar_widget)
+
+        self.subpage_nav_widget = QWidget()
+        self.subpage_nav_widget.setObjectName("transparentContainer")
+        sub_nav_layout = QHBoxLayout(self.subpage_nav_widget)
+        sub_nav_layout.setContentsMargins(0, 0, 0, 0)
+        sub_nav_layout.setSpacing(4)
+
+        self.subpage_back_btn = QPushButton("← 返回")
+        self.subpage_back_btn.setObjectName("subpageBackBtn")
+        self.subpage_back_btn.setFlat(True)
+        self.subpage_back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.subpage_back_btn.clicked.connect(self._on_subpage_back_clicked)
+        sub_nav_layout.addWidget(self.subpage_back_btn)
+
+        sub_div_lbl = QLabel("|")
+        sub_div_lbl.setObjectName("subpageDivider")
+        sub_nav_layout.addWidget(sub_div_lbl)
+
+        self.subpage_title_label = QLabel("已完成记录")
+        self.subpage_title_label.setObjectName("subpageTitle")
+        sub_nav_layout.addWidget(self.subpage_title_label)
+
+        sub_nav_layout.addStretch()
+
+        self.empty_trash_btn = QPushButton("立即彻底清空")
+        self.empty_trash_btn.setObjectName("toolbarBtn")
+        self.empty_trash_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.empty_trash_btn.clicked.connect(self._on_empty_trash_clicked)
+        self.empty_trash_btn.setVisible(False)
+        sub_nav_layout.addWidget(
+            self.empty_trash_btn, alignment=Qt.AlignmentFlag.AlignVCenter
+        )
+
+        self.subpage_nav_widget.setVisible(False)
+        task_section_layout.addWidget(self.subpage_nav_widget)
 
         self.today_progress_ribbon = QProgressBar()
         self.today_progress_ribbon.setObjectName("todayProgressRibbon")
@@ -958,7 +1063,7 @@ class MainWindow(QWidget):
         self.today_progress_ribbon.setVisible(False)
         task_section_layout.addWidget(self.today_progress_ribbon)
 
-        # Stacked Pages (0: 此刻, 1: 项目, 2: 战果, 3: 回收站 via '⋯')
+        # Stacked Pages (0: 待办, 1: 项目, 2: 已完成记录, 3: 回收站 via '⋯')
         self.task_stack = QStackedWidget()
 
         # Page 0: Active Todo Pool
@@ -986,7 +1091,7 @@ class MainWindow(QWidget):
         add_row = QHBoxLayout()
         add_row.setSpacing(8)
         self.task_input = _QuickAddLineEdit()
-        self.task_input.setPlaceholderText("+ 写下一件此刻要做的事…")
+        self.task_input.setPlaceholderText("添加待办…")
         self.task_input.focused_in.connect(self._on_add_input_focused_in)
         self.task_input.focused_out.connect(self._on_add_input_focused_out)
         self.task_input.textChanged.connect(self._on_add_input_changed)
@@ -1028,30 +1133,19 @@ class MainWindow(QWidget):
         proj_page.setObjectName("transparentContainer")
         proj_layout = QVBoxLayout(proj_page)
         proj_layout.setContentsMargins(0, 0, 0, 0)
-        proj_layout.setSpacing(8)
-
-        proj_hdr = QHBoxLayout()
-        proj_hdr.setSpacing(8)
-        new_proj_btn = QPushButton("+ 新建项目")
-        new_proj_btn.setObjectName("applePillSelect")
-        new_proj_btn.clicked.connect(self._on_create_project)
-        proj_hdr.addWidget(new_proj_btn)
-        proj_hdr.addStretch()
-
-        self.show_archived_projects_btn = QPushButton("显示已归档")
-        self.show_archived_projects_btn.setObjectName("appleTogglePill")
-        self.show_archived_projects_btn.setCheckable(True)
-        self.show_archived_projects_btn.toggled.connect(lambda _c: self._refresh_projects_list())
-        proj_hdr.addWidget(self.show_archived_projects_btn)
-        proj_layout.addLayout(proj_hdr)
+        proj_layout.setSpacing(6)
 
         self.projects_scroll = QScrollArea()
         self.projects_scroll.setWidgetResizable(True)
+        self.projects_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.projects_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
         self.projects_scroll.setMinimumHeight(150)
         self._projects_container = QWidget()
         self._projects_container.setObjectName("transparentContainer")
         self._projects_feed_layout = QVBoxLayout(self._projects_container)
-        self._projects_feed_layout.setContentsMargins(0, 0, 2, 0)
+        self._projects_feed_layout.setContentsMargins(0, 2, 4, 8)
         self._projects_feed_layout.setSpacing(8)
         self._projects_feed_layout.addStretch()
         self.projects_scroll.setWidget(self._projects_container)
@@ -1089,19 +1183,6 @@ class MainWindow(QWidget):
         trash_layout = QVBoxLayout(trash_page)
         trash_layout.setContentsMargins(0, 0, 0, 0)
         trash_layout.setSpacing(8)
-
-        trash_top = QHBoxLayout()
-        trash_top.setSpacing(6)
-        back_todo_btn = QPushButton("← 返回此刻")
-        back_todo_btn.setObjectName("toolbarBtn")
-        back_todo_btn.clicked.connect(lambda: self._switch_task_tab(0))
-        trash_top.addWidget(back_todo_btn)
-        trash_top.addStretch()
-        self.empty_trash_btn = QPushButton("立即彻底清空")
-        self.empty_trash_btn.setObjectName("toolbarBtn")
-        self.empty_trash_btn.clicked.connect(self._on_empty_trash_clicked)
-        trash_top.addWidget(self.empty_trash_btn)
-        trash_layout.addLayout(trash_top)
 
         trash_notice = QLabel(
             "回收站事项保留 3 天后自动彻底清理（历史番茄专注时长统计不受影响）"
@@ -1342,7 +1423,7 @@ class MainWindow(QWidget):
             self.project_pill_btn.setText("无项目 ▾")
             self.project_pill_btn.setStyleSheet("")
             if self._filter_project_id is None:
-                self.task_input.setPlaceholderText("+ 写下一件此刻要做的事…")
+                self.task_input.setPlaceholderText("添加待办…")
             return
         proj = self._projects.get_project(self._selected_project_id)
         if proj is None or proj.get("status") == "archived":
@@ -1350,7 +1431,7 @@ class MainWindow(QWidget):
             self.project_pill_btn.setText("无项目 ▾")
             self.project_pill_btn.setStyleSheet("")
             if self._filter_project_id is None:
-                self.task_input.setPlaceholderText("+ 写下一件此刻要做的事…")
+                self.task_input.setPlaceholderText("添加待办…")
             return
         name = str(proj["name"])
         color = str(proj.get("color") or "#0071E3")
@@ -1393,73 +1474,72 @@ class MainWindow(QWidget):
             return
         self._add_extras_widget.setVisible(False)
 
-    def _update_view_switcher_label(self) -> None:
-        idx = self._current_tab
-        if idx == 0:
-            label = (
-                f"此刻 · {self._todo_count} ▾"
-                if self._todo_count > 0
-                else "此刻 ▾"
-            )
-        elif idx == 1:
-            label = (
-                f"项目 · {self._project_count} ▾"
-                if self._project_count > 0
-                else "项目 ▾"
-            )
-        elif idx == 2:
-            label = "战果 ▾"
-        else:
-            label = (
-                f"回收站 · {self._trash_count} ▾"
-                if self._trash_count > 0
-                else "回收站 ▾"
-            )
-        self.view_switcher_btn.setText(label)
+    def _update_nav_labels(self) -> None:
+        todo_label = f"待办 {self._todo_count}" if self._todo_count > 0 else "待办"
+        proj_label = f"项目 {self._project_count}" if self._project_count > 0 else "项目"
+        self.todo_tab_btn.setText(todo_label)
+        self.projects_tab_btn.setText(proj_label)
 
-    def _on_view_switcher_clicked(self) -> None:
+        todo_obj = "flatTabBtnActive" if self._current_tab == 0 else "flatTabBtn"
+        proj_obj = "flatTabBtnActive" if self._current_tab == 1 else "flatTabBtn"
+        for btn, target_obj in (
+            (self.todo_tab_btn, todo_obj),
+            (self.projects_tab_btn, proj_obj),
+        ):
+            if btn.objectName() != target_obj:
+                btn.setObjectName(target_obj)
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+
+        if self._current_tab == 2:
+            self.subpage_title_label.setText("已完成记录")
+        elif self._current_tab == 3:
+            self.subpage_title_label.setText(
+                f"回收站 · {self._trash_count}" if self._trash_count > 0 else "回收站"
+            )
+
+    def _build_more_actions_menu(self) -> QMenu:
         menu = QMenu(self)
-        todo_label = (
-            f"此刻 ({self._todo_count})" if self._todo_count > 0 else "此刻"
-        )
-        proj_label = (
-            f"项目 ({self._project_count})" if self._project_count > 0 else "项目"
-        )
+        act_history = QAction("已完成记录", menu)
+        act_history.triggered.connect(lambda checked=False: self._switch_task_tab(2))
+        menu.addAction(act_history)
+
         trash_label = (
             f"回收站 ({self._trash_count})" if self._trash_count > 0 else "回收站"
         )
-
-        for label, idx in (
-            (todo_label, 0),
-            (proj_label, 1),
-            ("战果", 2),
-        ):
-            act = QAction(label, menu)
-            act.setCheckable(True)
-            act.setChecked(self._current_tab == idx)
-            act.triggered.connect(lambda checked=False, i=idx: self._switch_task_tab(i))
-            menu.addAction(act)
-
-        menu.addSeparator()
         act_trash = QAction(trash_label, menu)
-        act_trash.setCheckable(True)
-        act_trash.setChecked(self._current_tab == 3)
         act_trash.triggered.connect(lambda checked=False: self._switch_task_tab(3))
         menu.addAction(act_trash)
 
-        menu.addSeparator()
-        act_clear_done = QAction("清空今日已完成", menu)
-        act_clear_done.triggered.connect(lambda: self._confirm_clear_todo("completed_today"))
-        act_clear_all = QAction("清空当前全部待办", menu)
-        act_clear_all.triggered.connect(lambda: self._confirm_clear_todo("all_current"))
-        menu.addAction(act_clear_done)
-        menu.addAction(act_clear_all)
-
-        menu.exec(
-            self.view_switcher_btn.mapToGlobal(
-                self.view_switcher_btn.rect().bottomLeft()
+        if self._current_tab == 0:
+            menu.addSeparator()
+            act_clear_done = QAction("清空今日已完成（移入回收站）", menu)
+            act_clear_done.setEnabled(self._today_done_count > 0)
+            act_clear_done.triggered.connect(
+                lambda: self._confirm_clear_todo("completed_today")
             )
+            act_clear_all = QAction("清空当前全部待办（移入回收站）", menu)
+            act_clear_all.setEnabled(
+                self._todo_count > 0 or self._today_done_count > 0
+            )
+            act_clear_all.triggered.connect(
+                lambda: self._confirm_clear_todo("all_current")
+            )
+            menu.addAction(act_clear_done)
+            menu.addAction(act_clear_all)
+        return menu
+
+    def _on_more_actions_clicked(self) -> None:
+        menu = self._build_more_actions_menu()
+        anchor = self.more_actions_btn.mapToGlobal(
+            self.more_actions_btn.rect().bottomRight()
         )
+        menu_w = menu.sizeHint().width()
+        menu.exec(QPoint(anchor.x() - menu_w, anchor.y()))
+
+    def _on_subpage_back_clicked(self) -> None:
+        target = self._last_main_tab if self._last_main_tab in (0, 1) else 0
+        self._switch_task_tab(target)
 
     def _sync_progress_ribbon_visibility(self) -> None:
         self.today_progress_ribbon.setVisible(
@@ -1467,10 +1547,17 @@ class MainWindow(QWidget):
         )
 
     def _switch_task_tab(self, index: int) -> None:
+        if index in (0, 1):
+            self._last_main_tab = index
         self._current_tab = index
         self.task_stack.setCurrentIndex(index)
+        is_subpage = index in (2, 3)
+        self.main_tab_bar_widget.setVisible(not is_subpage)
+        self.subpage_nav_widget.setVisible(is_subpage)
+        self.projects_tab_actions.setVisible(index == 1)
+        self.empty_trash_btn.setVisible(index == 3)
         self._sync_progress_ribbon_visibility()
-        self._update_view_switcher_label()
+        self._update_nav_labels()
 
     def refresh_all(self) -> None:
         self._sync_project_pill()
@@ -1667,7 +1754,7 @@ class MainWindow(QWidget):
                     menu.addAction(act)
 
         menu.addSeparator()
-        act_new = QAction("+ 新建一件此刻待办…", menu)
+        act_new = QAction("+ 新建一件待办…", menu)
         act_new.triggered.connect(self._quick_create_and_bind_task)
         menu.addAction(act_new)
 
@@ -2273,7 +2360,7 @@ class MainWindow(QWidget):
         all_tasks = self._tasks.get_active_todo_pool()
         active_unfinished = sum(1 for t in all_tasks if t["status"] != "done")
         self._todo_count = active_unfinished
-        self._update_view_switcher_label()
+        self._update_nav_labels()
         self.expand_task_hint_btn.setText(f"展开事项 ({active_unfinished}) ▾")
 
         summary = self._tasks.get_today_summary()
@@ -2374,7 +2461,7 @@ class MainWindow(QWidget):
                 row_widget.toggled.connect(self._on_todo_row_toggled)
                 row_widget.delete_clicked.connect(self._on_soft_delete_task)
                 row_widget.project_clicked.connect(self._on_row_project_clicked)
-                item.setSizeHint(QSize(0, max(40, row_widget.sizeHint().height())))
+                item.setSizeHint(QSize(0, max(42, row_widget.sizeHint().height())))
                 self.todo_list.addItem(item)
                 self.todo_list.setItemWidget(item, row_widget)
 
@@ -2445,7 +2532,7 @@ class MainWindow(QWidget):
     def _refresh_projects_list(self) -> None:
         active_projects = self._projects.list_projects(include_archived=False)
         self._project_count = len(active_projects)
-        self._update_view_switcher_label()
+        self._update_nav_labels()
 
         show_archived = self.show_archived_projects_btn.isChecked()
         projects = (
@@ -2532,14 +2619,17 @@ class MainWindow(QWidget):
             self._projects.delete_project(project_id)
             self.refresh_all()
 
-    def _on_copy_project_report(self, project_id: int, btn: QPushButton) -> None:
+    def _on_copy_project_report(self, project_id: int, target: Any) -> None:
         report = self._projects.format_progress_report(project_id)
         QApplication.clipboard().setText(report)
-        btn.setText("✓ 已复制")
-        QTimer.singleShot(
-            1800,
-            lambda b=btn: b.setText("复制战报") if b is not None else None,
-        )
+        if hasattr(target, "flash_copied"):
+            target.flash_copied()
+        elif hasattr(target, "setText"):
+            target.setText("✓ 已复制")
+            QTimer.singleShot(
+                1800,
+                lambda b=target: b.setText("复制战报") if b is not None else None,
+            )
 
     def _on_ai_project_weekly_report(self, project_id: int) -> None:
         proj = self._projects.get_project(project_id)
@@ -2597,7 +2687,7 @@ class MainWindow(QWidget):
     def _refresh_trash_list(self) -> None:
         trash_items = self._tasks.get_trash_tasks(retention_days=3)
         self._trash_count = len(trash_items)
-        self._update_view_switcher_label()
+        self._update_nav_labels()
         self.empty_trash_btn.setEnabled(self._trash_count > 0)
 
         self.trash_list.clear()

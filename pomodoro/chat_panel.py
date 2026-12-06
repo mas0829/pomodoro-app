@@ -50,7 +50,7 @@ class _AssistantBubble(QFrame):
 
         if alert_title:
             badge = QLabel(f"主动监测 · {alert_title}")
-            badge.setStyleSheet("font-weight: 600; font-size: 12px;")
+            badge.setStyleSheet("font-weight: 500; font-size: 12px;")
             layout.addWidget(badge)
 
         self._tool_pill = QLabel()
@@ -249,7 +249,7 @@ class ChatPanel(QWidget):
 
         # Welcome note
         self._append_system_hint(
-            "你好！我可以实时读取你的番茄钟与今日事项数据，帮你拆解卡壳任务、做复盘或启动专注。"
+            "可以聊聊今日安排，或让我帮你拆解待办、做复盘 ✨"
         )
 
         # Quick prompt chips
