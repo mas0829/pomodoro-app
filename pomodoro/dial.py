@@ -21,7 +21,7 @@ from PyQt6.QtGui import (
     QPolygonF,
     QRadialGradient,
 )
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 
 def _default_font_family():
@@ -56,15 +56,16 @@ class TomatoDial(QWidget):
         self._phase = "focus"     # focus / short_break / long_break / idle
         self._font_family = _default_font_family()
         self.setMinimumSize(220, 220)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         # 鼠标跟踪：仅在移入番茄圆形本体时显示手型光标
         self.setMouseTracking(True)
 
     def _circle_geometry(self) -> Tuple[float, float, float, QRectF]:
         w = self.width()
         h = self.height()
-        top_pad = 30
-        bottom_pad = 22
-        side_pad = 36
+        top_pad = max(22, min(30, int(h * 0.16)))
+        bottom_pad = max(8, min(22, int(h * 0.08)))
+        side_pad = 32
         available_h = max(60, h - top_pad - bottom_pad)
         available_w = max(60, w - side_pad)
         side = min(available_w, available_h)
@@ -133,9 +134,15 @@ class TomatoDial(QWidget):
         ellipse_path = QPainterPath()
         ellipse_path.addEllipse(body_rect)
 
-        # 1) 空腔（浅色整圆）
+        # 1) 空腔（休息态保持中性浅灰底，专注/空闲态使用同色系极浅暖桃柔雾渐变）
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(t["progress_bg"]))
+        if self._phase in ("short_break", "long_break"):
+            painter.setBrush(QColor(t["progress_bg"]))
+        else:
+            empty_grad = QLinearGradient(cx, body_rect.top(), cx, body_rect.bottom())
+            empty_grad.setColorAt(0.0, QColor(t.get("dial_empty_top", t["progress_bg"])))
+            empty_grad.setColorAt(1.0, QColor(t.get("dial_empty_bottom", t["progress_bg"])))
+            painter.setBrush(empty_grad)
         painter.drawEllipse(body_rect)
 
         # 2) 番茄剩余本体：暖蜜桃柔和渐变 + 左上角柔和微光（避免纯平暗红带来的压迫感）
@@ -189,21 +196,24 @@ class TomatoDial(QWidget):
 
         # 3) 极细低透明柔边轮廓（去掉生硬粗红框）
         rim = QColor(body_dark)
-        rim.setAlpha(85)
+        rim.setAlpha(68)
         painter.setPen(QPen(rim, 1.25))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawEllipse(body_rect)
 
         # 4) 叶子与圆角果蒂
-        self._draw_leaf(painter, cx, cy - radius, leaf_color, stem_color)
+        leaf_scale = max(0.76, min(1.0, radius / 75.0))
+        self._draw_leaf(painter, cx, cy - radius, leaf_color, stem_color, scale=leaf_scale)
 
         # 5) 中央剩余时间
-        # 数字自适应颜色：剩余番茄还覆盖中点时用白色，快吃光时用深色
+        # 数字自适应颜色：剩余番茄还覆盖中点时用白色，过半露出浅暖桃底时切换柔和深暖棕灰
         fill_ratio = 1.0 - self._progress
         if fill_ratio > 0.5:
             text_color = QColor("#ffffff")
-        else:
+        elif self._phase in ("short_break", "long_break"):
             text_color = QColor(t["text"])
+        else:
+            text_color = QColor(t.get("dial_empty_text", t["text"]))
         painter.setPen(text_color)
         font = QFont(self._font_family if self._font_family else _default_font_family())
         font.setPixelSize(int(radius * 0.56))
@@ -216,7 +226,7 @@ class TomatoDial(QWidget):
 
         painter.end()
 
-    def _draw_leaf(self, painter, cx, top_y, leaf_color, stem_color):
+    def _draw_leaf(self, painter, cx, top_y, leaf_color, stem_color, scale: float = 1.0):
         """Draw a two-leaf sprig with a rounded stem above the tomato body."""
         leaf = QColor(leaf_color)
         stem = QColor(stem_color)
@@ -224,21 +234,26 @@ class TomatoDial(QWidget):
 
         # 圆角果蒂
         painter.setBrush(stem)
+        stem_w = 4.4 * scale
+        stem_h = 16.5 * scale
+        stem_top = 14.5 * scale
         painter.drawRoundedRect(
-            QRectF(cx - 2.2, top_y - 14.5, 4.4, 16.5), 2.2, 2.2
+            QRectF(cx - stem_w / 2, top_y - stem_top, stem_w, stem_h),
+            2.2 * scale,
+            2.2 * scale,
         )
 
         # 两片叶子
         painter.setBrush(leaf)
         left_leaf = QPolygonF([
-            QPointF(cx, top_y - 4),
-            QPointF(cx - 20, top_y - 16),
-            QPointF(cx - 4, top_y - 22),
+            QPointF(cx, top_y - 4.0 * scale),
+            QPointF(cx - 20.0 * scale, top_y - 16.0 * scale),
+            QPointF(cx - 4.0 * scale, top_y - 22.0 * scale),
         ])
         right_leaf = QPolygonF([
-            QPointF(cx, top_y - 4),
-            QPointF(cx + 20, top_y - 16),
-            QPointF(cx + 4, top_y - 22),
+            QPointF(cx, top_y - 4.0 * scale),
+            QPointF(cx + 20.0 * scale, top_y - 16.0 * scale),
+            QPointF(cx + 4.0 * scale, top_y - 22.0 * scale),
         ])
         painter.drawPolygon(left_leaf)
         painter.drawPolygon(right_leaf)

@@ -2,11 +2,78 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from ..storage.db import SQLiteManager
 
 VALID_ABORT_REASONS = ("distraction", "interrupted", "too_hard", "fatigue", "other")
+ABORT_REASON_ZH: Dict[str, str] = {
+    "distraction": "分心",
+    "interrupted": "外界打断",
+    "too_hard": "任务偏难",
+    "fatigue": "精力疲劳",
+    "other": "其他",
+}
+
+
+def _format_minutes_compact(minutes: int) -> str:
+    mins = max(0, int(minutes or 0))
+    if mins < 60:
+        return f"{mins}m"
+    hours, rem = divmod(mins, 60)
+    if rem == 0:
+        return f"{hours}h"
+    return f"{hours}h {rem}m"
+
+
+def format_effect_digest(stats: Dict[str, Any]) -> Tuple[str, str]:
+    """Build single-line 7-day focus effect digest + detailed tooltip from PomodoroService.get_stats."""
+    today = stats.get("today") or {}
+    period = stats.get("period") or {}
+    today_c = int(today.get("completed_count") or 0)
+    today_m = int(today.get("focus_minutes") or 0)
+    total_c = int(period.get("total_completed") or 0)
+    total_a = int(period.get("total_aborted") or 0)
+    total_m = int(period.get("total_focus_minutes") or 0)
+
+    if total_c + total_a <= 0:
+        return (
+            "近7天 0 番茄 · 开启一轮专注看看节奏吧",
+            "完成第一轮番茄后，这里会实时汇总你的完成率、累计专注时长与高效时段",
+        )
+
+    rate_pct = int(round(float(period.get("completion_rate") or 0.0) * 100))
+    line_parts = [f"近7天 {total_c} 番茄", f"完成率 {rate_pct}%"]
+    if total_m > 0:
+        line_parts.append(_format_minutes_compact(total_m))
+    compact = " · ".join(line_parts)
+
+    tip_lines = [
+        f"今日已完成 {today_c} 番茄（{today_m} 分钟）",
+        f"近 7 天完成 {total_c} 次 / 中止 {total_a} 次（完成率 {rate_pct}%）",
+    ]
+    abort_map = period.get("abort_reason_breakdown") or {}
+    if abort_map:
+        top_reason, top_cnt = max(
+            abort_map.items(), key=lambda kv: (int(kv[1]), kv[0])
+        )
+        reason_zh = ABORT_REASON_ZH.get(str(top_reason), str(top_reason))
+        tip_lines.append(f"主要打断：{reason_zh}（{int(top_cnt)} 次）")
+    hourly = period.get("hourly_distribution") or []
+    if hourly:
+        peak = max(
+            hourly,
+            key=lambda h: (
+                int(h.get("completed") or 0),
+                int(h.get("focus_minutes") or 0),
+                -int(h.get("hour") or 0),
+            ),
+        )
+        if int(peak.get("completed") or 0) > 0 or int(peak.get("focus_minutes") or 0) > 0:
+            hr = int(peak.get("hour") or 0)
+            tip_lines.append(f"高效时段：{hr:02d}:00～{(hr + 1) % 24:02d}:00")
+
+    return compact, "\n".join(tip_lines)
 
 STATE_IDLE = "IDLE"
 STATE_RUNNING = "RUNNING"

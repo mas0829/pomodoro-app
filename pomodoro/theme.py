@@ -25,6 +25,9 @@ THEMES: Dict[str, Dict[str, str]] = {
         "scrollbar_thumb": "#D5C4C8",
         "border": "#EADEE1",
         "progress_bg": "#EFE5E7",
+        "dial_empty_top": "#FDF6F5",
+        "dial_empty_bottom": "#F7E8E6",
+        "dial_empty_text": "#6E4A4B",
         "break_accent": "#6C9178",
         "leaf": "#6C9178",
         "leaf_stem": "#567861",
@@ -62,6 +65,9 @@ THEMES: Dict[str, Dict[str, str]] = {
         "scrollbar_thumb": "#C7C7CC",
         "border": "#E5E5EA",
         "progress_bg": "#E8E8ED",
+        "dial_empty_top": "#FDF7F6",
+        "dial_empty_bottom": "#F7EAE8",
+        "dial_empty_text": "#664848",
         "break_accent": "#34C759",
         "leaf": "#34A853",
         "leaf_stem": "#4A7C2A",
@@ -99,6 +105,9 @@ THEMES: Dict[str, Dict[str, str]] = {
         "scrollbar_thumb": "#CBC5B9",
         "border": "#E4DFD5",
         "progress_bg": "#E7E4DC",
+        "dial_empty_top": "#FCF6F3",
+        "dial_empty_bottom": "#F5E8E3",
+        "dial_empty_text": "#6B4E4B",
         "break_accent": "#5E7D6A",
         "leaf": "#5E7D6A",
         "leaf_stem": "#4F6A59",
@@ -136,6 +145,9 @@ THEMES: Dict[str, Dict[str, str]] = {
         "scrollbar_thumb": "#4A4A55",
         "border": "#3A3A42",
         "progress_bg": "#33333B",
+        "dial_empty_top": "#2B2527",
+        "dial_empty_bottom": "#241F21",
+        "dial_empty_text": "#F2E4E3",
         "break_accent": "#6FAE5C",
         "leaf": "#6FAE5C",
         "leaf_stem": "#7D9A55",
@@ -168,9 +180,24 @@ def get_theme(key: str) -> Dict[str, Any]:
     return THEMES.get(key, THEMES[DEFAULT_THEME])
 
 
+def _hex_to_rgba(hex_color: str, alpha: float) -> str:
+    clean = (hex_color or "").strip().lstrip("#")
+    if len(clean) != 6:
+        return hex_color
+    try:
+        r = int(clean[0:2], 16)
+        g = int(clean[2:4], 16)
+        b = int(clean[4:6], 16)
+    except ValueError:
+        return hex_color
+    clamped_a = max(0.0, min(1.0, float(alpha)))
+    return f"rgba({r}, {g}, {b}, {clamped_a:.2f})"
+
+
 def build_qss(key: str) -> str:
     """Build the app-wide QSS for the given theme key."""
     t = get_theme(key)
+    overlay_bg = _hex_to_rgba(t["surface"], 0.92)
     return f"""
     QWidget {{
         background-color: {t['window_bg']};
@@ -337,7 +364,7 @@ def build_qss(key: str) -> str:
         font-size: 14px;
         font-weight: 500;
         background: transparent;
-        padding: 2px 6px;
+        padding: 2px 2px;
     }}
     QPushButton#focusTargetBtn {{
         background: transparent;
@@ -361,6 +388,62 @@ def build_qss(key: str) -> str:
         font-weight: 500;
         background: transparent;
         padding: 4px 6px 2px 6px;
+    }}
+    QLabel#groupDeadlineLabel {{
+        color: {t['muted']};
+        font-size: 11px;
+        font-weight: 400;
+        background: transparent;
+        padding: 4px 6px 2px 6px;
+    }}
+    QLabel#groupDeadlineUrgent {{
+        color: {t['high_text']};
+        font-size: 11px;
+        font-weight: 500;
+        background: transparent;
+        padding: 4px 6px 2px 6px;
+    }}
+    QPushButton#todoSortBtn {{
+        background-color: transparent;
+        color: {t['muted']};
+        border: none;
+        border-radius: 7px;
+        padding: 3px 8px;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+    QPushButton#todoSortBtn:hover {{
+        background-color: {t['surface_hover']};
+        color: {t['text']};
+    }}
+    QPushButton#todoSortBtn:pressed {{
+        background-color: {t['surface_pressed']};
+    }}
+    QPushButton#prioExclaimBtn {{
+        background-color: transparent;
+        color: {t['high_text']};
+        border: none;
+        border-radius: 5px;
+        padding: 0px 4px;
+        font-size: 13px;
+        font-weight: 700;
+    }}
+    QPushButton#prioExclaimBtn:hover {{
+        background-color: {t['high_bg']};
+    }}
+    QPushButton#rowPrioBtn {{
+        background-color: transparent;
+        color: {t['muted']};
+        border: 1px solid transparent;
+        border-radius: 7px;
+        padding: 1px 6px;
+        font-size: 11px;
+        font-weight: 500;
+    }}
+    QPushButton#rowPrioBtn:hover {{
+        background-color: {t['surface_hover']};
+        border-color: {t['border']};
+        color: {t['text']};
     }}
     QPushButton#rowProjectBtn {{
         background-color: transparent;
@@ -739,6 +822,14 @@ def build_qss(key: str) -> str:
         font-size: 11px;
         font-weight: 500;
     }}
+    QLabel#focusTimeBadge {{
+        background-color: {t['pomo_bg']};
+        color: {t['pomo_text']};
+        border-radius: 7px;
+        padding: 1px 7px;
+        font-size: 11px;
+        font-weight: 500;
+    }}
     QLabel#completedTimeLabel {{
         color: {t['muted']};
         font-size: 11px;
@@ -1103,6 +1194,48 @@ def build_qss(key: str) -> str:
         background-color: transparent;
         color: {t['muted']};
     }}
+    QLabel#chatEffectBar {{
+        background-color: {t['surface_subtle']};
+        color: {t['muted']};
+        border-radius: 8px;
+        padding: 5px 10px;
+        font-size: 11px;
+        font-weight: 500;
+    }}
+    QPushButton#chatHistoryToggleBtn {{
+        background-color: transparent;
+        color: {t['muted']};
+        border: none;
+        border-radius: 7px;
+        padding: 4px 8px;
+        font-size: 12px;
+        font-weight: 400;
+        text-align: left;
+    }}
+    QPushButton#chatHistoryToggleBtn:hover {{
+        background-color: {t['surface_hover']};
+        color: {t['text']};
+    }}
+    QPushButton#chatHistoryToggleBtn:pressed {{
+        background-color: {t['surface_pressed']};
+    }}
+    QPushButton#actionLinkBtn {{
+        background-color: transparent;
+        color: {t['muted']};
+        border: none;
+        border-radius: 6px;
+        padding: 3px 4px;
+        font-size: 11px;
+        font-weight: 500;
+        text-align: left;
+    }}
+    QPushButton#actionLinkBtn:hover {{
+        background-color: {t['surface_hover']};
+        color: {t['accent']};
+    }}
+    QPushButton#actionLinkBtn:disabled {{
+        color: {t['muted']};
+    }}
     QTextBrowser, QPlainTextEdit#thinkingBox {{
         background-color: transparent;
         border: none;
@@ -1168,6 +1301,11 @@ def build_qss(key: str) -> str:
         color: {t['badge_text']};
         border-color: {t['accent']};
     }}
+    QFrame#focusControlsOverlay {{
+        background-color: {overlay_bg};
+        border: 1px solid {t['border']};
+        border-radius: 14px;
+    }}
     QDialog#welcomeDialog {{
         background-color: {t['window_bg']};
     }}
@@ -1198,5 +1336,143 @@ def build_qss(key: str) -> str:
         font-size: 12px;
         background: transparent;
         padding-top: 2px;
+    }}
+    QFrame#calendarPopupCard {{
+        background-color: {t['menu_bg']};
+        border: 1px solid {t['border']};
+        border-radius: 14px;
+    }}
+    QPushButton#datePickerIconBtn {{
+        background-color: {t['surface']};
+        border: 1px solid {t['border']};
+        border-radius: 9px;
+        padding: 0px;
+        min-width: 32px;
+        max-width: 32px;
+        min-height: 32px;
+        max-height: 32px;
+    }}
+    QPushButton#datePickerIconBtn:hover {{
+        background-color: {t['surface_hover']};
+        border-color: {t['accent']};
+    }}
+    QPushButton#datePickerIconBtn:pressed {{
+        background-color: {t['surface_pressed']};
+    }}
+    QPushButton#calHeaderTitleBtn {{
+        background: transparent;
+        color: {t['text']};
+        border: none;
+        border-radius: 7px;
+        padding: 4px 8px;
+        font-size: 14px;
+        font-weight: 500;
+        text-align: left;
+    }}
+    QPushButton#calHeaderTitleBtn:hover {{
+        background-color: {t['surface_hover']};
+    }}
+    QPushButton#calNavBtn {{
+        background: transparent;
+        color: {t['muted']};
+        border: none;
+        border-radius: 14px;
+        padding: 0px;
+        min-width: 28px;
+        max-width: 28px;
+        min-height: 28px;
+        max-height: 28px;
+        font-size: 14px;
+        font-weight: 500;
+    }}
+    QPushButton#calNavBtn:hover {{
+        background-color: {t['surface_hover']};
+        color: {t['text']};
+    }}
+    QPushButton#calNavBtn:pressed {{
+        background-color: {t['surface_pressed']};
+    }}
+    QLabel#calWeekdayLabel {{
+        color: {t['muted']};
+        font-size: 12px;
+        font-weight: 400;
+        background: transparent;
+    }}
+    QPushButton#calDayBtn,
+    QPushButton#calDayOtherMonth,
+    QPushButton#calDayToday,
+    QPushButton#calDaySelected {{
+        border-radius: 17px;
+        padding: 0px;
+        font-size: 13px;
+    }}
+    QPushButton#calDayBtn {{
+        background: transparent;
+        color: {t['text']};
+        border: none;
+        font-weight: 400;
+    }}
+    QPushButton#calDayBtn:hover {{
+        background-color: {t['surface_hover']};
+    }}
+    QPushButton#calDayOtherMonth {{
+        background: transparent;
+        color: {t['muted']};
+        border: none;
+        font-weight: 400;
+    }}
+    QPushButton#calDayOtherMonth:hover {{
+        background-color: {t['surface_hover']};
+        color: {t['text']};
+    }}
+    QPushButton#calDayToday {{
+        background: transparent;
+        color: {t['accent']};
+        border: 1px solid {t['accent']};
+        font-weight: 500;
+    }}
+    QPushButton#calDayToday:hover {{
+        background-color: {t['surface_hover']};
+    }}
+    QPushButton#calDaySelected {{
+        background-color: {t['accent']};
+        color: #FFFFFF;
+        border: none;
+        font-weight: 500;
+    }}
+    QPushButton#calDaySelected:hover {{
+        background-color: {t['accent_hover']};
+        color: #FFFFFF;
+    }}
+    QPushButton#calMonthBtn {{
+        background: transparent;
+        color: {t['text']};
+        border: none;
+        border-radius: 9px;
+        padding: 6px 4px;
+        font-size: 13px;
+        font-weight: 400;
+    }}
+    QPushButton#calMonthBtn:hover {{
+        background-color: {t['surface_hover']};
+    }}
+    QPushButton#calMonthSelected {{
+        background-color: {t['accent']};
+        color: #FFFFFF;
+        border: none;
+        border-radius: 9px;
+        padding: 6px 4px;
+        font-size: 13px;
+        font-weight: 500;
+    }}
+    QPushButton#calMonthSelected:hover {{
+        background-color: {t['accent_hover']};
+        color: #FFFFFF;
+    }}
+    QFrame#calDivider {{
+        background-color: {t['border']};
+        max-height: 1px;
+        min-height: 1px;
+        border: none;
     }}
     """

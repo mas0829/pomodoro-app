@@ -5,12 +5,13 @@ from __future__ import annotations
 import ctypes
 from datetime import datetime
 import sys
+import traceback
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QAction, QFont, QFontDatabase, QIcon
-from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from .agent.engine import AgentEngine
 from .agent.llm_client import DeepSeekClient
@@ -151,7 +152,7 @@ class TrayController:
 
     def _notify(self, phase: Phase) -> None:
         message = PHASE_MESSAGE.get(phase, "阶段结束")
-        self._sound.play()
+        self._sound.play(kind="focus" if phase == Phase.FOCUS else "break")
         if self._tray.isVisible():
             self._tray.showMessage(
                 self._app_title(),
@@ -184,7 +185,13 @@ class TrayController:
             action.setChecked(k == active_key)
 
     def open_settings(self) -> None:
-        dialog = SettingsDialog(self._settings, self._window)
+        dialog = SettingsDialog(
+            self._settings,
+            self._window,
+            on_preview_sound=lambda vol: self._sound.play(
+                kind="focus", volume_override=vol
+            ),
+        )
         if dialog.exec():
             self._apply_theme()
             self._sync_checks(self._settings.theme)
@@ -194,6 +201,48 @@ class TrayController:
 
     def _apply_theme(self) -> None:
         self._app.setStyleSheet(build_qss(self._settings.theme))
+
+
+def _install_exception_hook(
+    log_path: Optional[Path] = None, show_dialog: bool = True
+) -> None:
+    """Log uncaught exceptions and surface a friendly alert instead of silent crash."""
+    target_log = log_path or (Path.home() / ".workbuddy" / "pomodoro-crash.log")
+    handling = [False]
+
+    def _handle_exception(exc_type, exc_value, exc_tb) -> None:
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
+            return
+
+        tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        stamp = datetime.now().isoformat(timespec="seconds")
+        try:
+            target_log.parent.mkdir(parents=True, exist_ok=True)
+            with target_log.open("a", encoding="utf-8") as fh:
+                fh.write(f"[{stamp}]\n{tb_text}\n")
+        except OSError:
+            pass
+
+        if sys.__stderr__ is not None:
+            try:
+                sys.__stderr__.write(tb_text + "\n")
+            except Exception:
+                pass
+
+        if show_dialog and QApplication.instance() is not None and not handling[0]:
+            handling[0] = True
+            try:
+                QMessageBox.warning(
+                    None,
+                    "发生意外错误",
+                    f"刚才的操作遇到了一点小问题，软件已拦截防止闪退：\n\n{exc_value}\n\n"
+                    f"详细日志已保存至：\n{target_log}",
+                )
+            finally:
+                handling[0] = False
+
+    sys.excepthook = _handle_exception
 
 
 def main() -> None:
@@ -206,6 +255,7 @@ def main() -> None:
             pass
 
     app = QApplication(sys.argv)
+    _install_exception_hook()
     _load_bundled_fonts(app)
     app.setQuitOnLastWindowClosed(False)
     app_icon = _icon()

@@ -18,11 +18,16 @@ from pomodoro.core.pomodoro_service import (
     STATE_IDLE,
     STATE_PAUSED,
     STATE_RUNNING,
+    format_effect_digest,
 )
+from pomodoro.core.project_service import ProjectService
 from pomodoro.core.task_service import (
     TaskService,
     extract_time_hhmm,
+    format_deadline_countdown,
+    format_focus_duration,
     group_tasks_by_project,
+    organize_todo_pool,
 )
 from pomodoro.gift_profile import (
     DAILY_QUOTES,
@@ -445,6 +450,7 @@ class TestServices(unittest.TestCase):
             for selector in (
                 "#focusCapsule",
                 "#hoverIconBtn",
+                "#focusControlsOverlay",
                 "#toolbarBtn",
                 "#segmentedControl",
                 "#applePillSelect",
@@ -484,27 +490,68 @@ class TestServices(unittest.TestCase):
                 "#welcomeTitle",
                 "#welcomeBody",
                 "#welcomeFooter",
+                "#todoSortBtn",
+                "#prioExclaimBtn",
+                "#rowPrioBtn",
+                "#focusTimeBadge",
+                "#groupDeadlineLabel",
+                "#groupDeadlineUrgent",
+                "#chatEffectBar",
+                "#chatHistoryToggleBtn",
+                "#actionLinkBtn",
             ):
                 self.assertIn(selector, qss)
 
     def test_focus_options_cap_at_45_and_clamp_legacy(self):
-        self.assertEqual(FOCUS_OPTIONS, [5, 15, 25, 45])
+        self.assertEqual(FOCUS_OPTIONS, [5, 15, 25, 45, 60])
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             settings_path = td_path / "settings.json"
             secrets_path = td_path / "secrets.json"
 
             settings_path.write_text(
-                json.dumps({"focus_minutes": 60}), encoding="utf-8"
+                json.dumps({"focus_minutes": 60, "sound_volume": 150}),
+                encoding="utf-8",
+            )
+            s_60 = Settings(path=settings_path, secrets_path=secrets_path)
+            self.assertEqual(s_60.focus_minutes, 60)
+            self.assertEqual(s_60.sound_volume, 100)
+
+            settings_path.write_text(
+                json.dumps({"focus_minutes": 90, "sound_volume": -10}),
+                encoding="utf-8",
             )
             s_high = Settings(path=settings_path, secrets_path=secrets_path)
-            self.assertEqual(s_high.focus_minutes, 45)
+            self.assertEqual(s_high.focus_minutes, 60)
+            self.assertEqual(s_high.sound_volume, 0)
 
             settings_path.write_text(
                 json.dumps({"focus_minutes": 10}), encoding="utf-8"
             )
             s_mid = Settings(path=settings_path, secrets_path=secrets_path)
             self.assertIn(s_mid.focus_minutes, FOCUS_OPTIONS)
+            self.assertEqual(s_mid.sound_volume, 30)
+
+    def test_gentle_chime_wav_synthesis(self):
+        import io
+        import struct
+        import wave
+        from pomodoro.sound import synthesize_break_chime, synthesize_focus_chime
+
+        focus_wav = synthesize_focus_chime()
+        break_wav = synthesize_break_chime()
+        for wav_bytes in (focus_wav, break_wav):
+            with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+                self.assertEqual(wf.getnchannels(), 1)
+                self.assertEqual(wf.getsampwidth(), 2)
+                self.assertEqual(wf.getframerate(), 44100)
+                nframes = wf.getnframes()
+                self.assertGreater(nframes, 10000)
+                pcm = struct.unpack(f"<{nframes}h", wf.readframes(nframes))
+                peak = max(abs(x) for x in pcm) / 32767.0
+                self.assertGreater(peak, 0.1)
+                self.assertLess(peak, 0.70)
+        self.assertGreater(len(focus_wav), len(break_wav))
 
     def test_extract_time_hhmm_and_task_panel_default(self):
         self.assertEqual(extract_time_hhmm("2026-12-05T11:34:56"), ("11:34", "2026-12-05 11:34"))
@@ -688,6 +735,146 @@ class TestServices(unittest.TestCase):
         self.assertEqual(len(groups_filtered), 1)
         self.assertIsNone(groups_filtered[0]["header"])
         self.assertEqual([t["id"] for t, _ in groups_filtered[0]["items"]], [20, 21])
+
+    def test_format_focus_duration_and_deadline_countdown(self):
+        self.assertEqual(format_focus_duration(0), "")
+        self.assertEqual(format_focus_duration(-5), "")
+        self.assertEqual(format_focus_duration(45), "45m")
+        self.assertEqual(format_focus_duration(60), "1h")
+        self.assertEqual(format_focus_duration(75), "1h 15m")
+
+        ref = date(2026, 12, 7)
+        self.assertIsNone(format_deadline_countdown(None, today=ref))
+        self.assertIsNone(format_deadline_countdown("bad-date", today=ref))
+        self.assertIsNone(format_deadline_countdown("2026-12-20", today=ref))
+        self.assertEqual(
+            format_deadline_countdown("2026-12-12", today=ref), ("剩 5 天", False)
+        )
+        self.assertEqual(
+            format_deadline_countdown("2026-12-10", today=ref), ("剩 3 天", True)
+        )
+        self.assertEqual(
+            format_deadline_countdown("2026-12-07", today=ref), ("今日截止", True)
+        )
+        self.assertEqual(
+            format_deadline_countdown("2026-12-05", today=ref), ("已超期 2 天", True)
+        )
+
+    def test_todo_pool_focus_minutes_and_three_sort_modes(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            db = SQLiteManager(td_path / "app.db")
+            ps = ProjectService(db)
+            ts = TaskService(db)
+            settings_path = td_path / "settings.json"
+            sec_path = td_path / "secrets.json"
+
+            settings_path.write_text(
+                json.dumps({"todo_sort_mode": "invalid_mode"}), encoding="utf-8"
+            )
+            s = Settings(path=settings_path, secrets_path=sec_path)
+            self.assertEqual(s.todo_sort_mode, "project")
+            s.set("todo_sort_mode", "time")
+            s2 = Settings(path=settings_path, secrets_path=sec_path)
+            self.assertEqual(s2.todo_sort_mode, "time")
+
+            today_str = "2026-12-07"
+            yesterday_str = "2026-12-06"
+            p_near = ps.create_project(
+                "紧急项目", color="#0071E3", target_date="2026-12-09"
+            )
+            p_far = ps.create_project(
+                "常规项目", color="#5E7D6A", target_date="2026-12-30"
+            )
+
+            t_low = ts.create_task(
+                "低优耗时多", task_date=yesterday_str, priority=3, project_id=p_far["id"]
+            )
+            t_high = ts.create_task(
+                "高优耗时少", task_date=today_str, priority=1, project_id=p_far["id"]
+            )
+            t_mid_near = ts.create_task(
+                "临近截止项目任务",
+                task_date=today_str,
+                priority=2,
+                project_id=p_near["id"],
+            )
+            t_loose = ts.create_task("零散高优", task_date=today_str, priority=1)
+
+            with db.connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO pomodoro_logs (
+                        task_id, planned_minutes, actual_minutes, started_at, ended_at, status, abort_reason, note
+                    ) VALUES
+                        (?, 45, 45, '2026-12-06T10:00:00', '2026-12-06T10:45:00', 'completed', NULL, ''),
+                        (?, 25, 15, '2026-12-07T09:00:00', '2026-12-07T09:15:00', 'aborted', 'interrupted', ''),
+                        (?, 15, 15, '2026-12-07T11:00:00', '2026-12-07T11:15:00', 'completed', NULL, '')
+                    """,
+                    (t_low["id"], t_low["id"], t_high["id"]),
+                )
+
+            pool = ts.get_active_todo_pool(today_date=today_str)
+            by_id = {t["id"]: t for t in pool}
+            self.assertEqual(by_id[t_low["id"]]["actual_focus_minutes"], 60)
+            self.assertEqual(by_id[t_low["id"]]["today_focus_minutes"], 15)
+            self.assertEqual(by_id[t_high["id"]]["actual_focus_minutes"], 15)
+            self.assertEqual(by_id[t_mid_near["id"]]["actual_focus_minutes"], 0)
+            self.assertEqual(
+                by_id[t_mid_near["id"]]["project_target_date"], "2026-12-09"
+            )
+
+            ref_today = date(2026, 12, 7)
+            grp_proj = organize_todo_pool(pool, sort_mode="project", today=ref_today)
+            self.assertEqual(
+                [g["header"] for g in grp_proj],
+                ["常规项目", "紧急项目", "零散事项"],
+            )
+            self.assertEqual(grp_proj[1]["project_target_date"], "2026-12-09")
+
+            grp_urg = organize_todo_pool(pool, sort_mode="urgency", today=ref_today)
+            self.assertEqual(len(grp_urg), 1)
+            self.assertIsNone(grp_urg[0]["header"])
+            urg_ids = [t["id"] for t, _ in grp_urg[0]["items"]]
+            self.assertEqual(urg_ids[:2], [t_high["id"], t_loose["id"]])
+            self.assertEqual(urg_ids[2:], [t_mid_near["id"], t_low["id"]])
+
+            grp_time = organize_todo_pool(pool, sort_mode="time", today=ref_today)
+            self.assertEqual(len(grp_time), 1)
+            self.assertIsNone(grp_time[0]["header"])
+            time_ids = [t["id"] for t, _ in grp_time[0]["items"]]
+            self.assertEqual(time_ids[:2], [t_low["id"], t_high["id"]])
+
+    def test_format_effect_digest(self):
+        empty_line, empty_tip = format_effect_digest(
+            {
+                "today": {"completed_count": 0, "focus_minutes": 0},
+                "period": {"total_completed": 0, "total_aborted": 0, "total_focus_minutes": 0},
+            }
+        )
+        self.assertIn("近7天 0 番茄", empty_line)
+        self.assertIn("完成第一轮番茄", empty_tip)
+
+        line, tip = format_effect_digest(
+            {
+                "today": {"completed_count": 3, "focus_minutes": 65},
+                "period": {
+                    "total_completed": 10,
+                    "total_aborted": 2,
+                    "completion_rate": 0.833,
+                    "total_focus_minutes": 210,
+                    "abort_reason_breakdown": {"interrupted": 2},
+                    "hourly_distribution": [
+                        {"hour": 10, "completed": 6, "aborted": 0, "focus_minutes": 150},
+                        {"hour": 15, "completed": 4, "aborted": 2, "focus_minutes": 60},
+                    ],
+                },
+            }
+        )
+        self.assertEqual(line, "近7天 10 番茄 · 完成率 83% · 3h 30m")
+        self.assertIn("今日已完成 3 番茄（65 分钟）", tip)
+        self.assertIn("外界打断（2 次）", tip)
+        self.assertIn("10:00～11:00", tip)
 
 
 if __name__ == "__main__":

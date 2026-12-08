@@ -281,7 +281,7 @@ class TestAgentTools(unittest.TestCase):
         partial = "今天先拆成小步吧。\n\n```actions\n[{\"type\": \"start_focus\""
         self.assertEqual(strip_streaming_actions(partial), "今天先拆成小步吧。")
 
-        # 2. Full parse: validates types, clamps minutes (5..45), limits to 3 actions
+        # 2. Full parse: validates types, clamps minutes (5..60), limits to 3 actions
         raw_reply = (
             "核心问题不在写代码，而在入口太大。\n\n"
             "- 先明确输入输出\n"
@@ -298,7 +298,7 @@ class TestAgentTools(unittest.TestCase):
         clean, actions = parse_reply_and_actions(raw_reply)
         self.assertNotIn("```actions", clean)
         self.assertEqual(len(actions), 3)
-        self.assertEqual(actions[0]["minutes"], 45)
+        self.assertEqual(actions[0]["minutes"], 60)
         self.assertEqual(actions[1]["minutes"], 5)
         self.assertEqual(actions[1]["subtasks"], ["步骤A", "步骤B"])
         self.assertEqual(actions[2]["type"], "send_prompt")

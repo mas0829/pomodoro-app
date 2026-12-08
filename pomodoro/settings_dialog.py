@@ -2,9 +2,9 @@ from __future__ import annotations
 
 """Settings dialog for appearance, DeepSeek API config, and proactive monitor."""
 
-from typing import Optional
+from typing import Callable, Optional
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSlider,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -25,9 +26,11 @@ from .agent.llm_client import DeepSeekClient
 from .settings import (
     BREAK_OPTIONS,
     FOCUS_OPTIONS,
+    IDLE_THRESHOLD_OPTIONS,
     LONG_BREAK_OPTIONS,
     LONG_BREAK_ROUNDS_OPTIONS,
 )
+from .sound import SoundPlayer
 from .theme import theme_names
 
 
@@ -44,9 +47,16 @@ class _ConnectionTestThread(QThread):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, settings, parent=None) -> None:
+    def __init__(
+        self,
+        settings,
+        parent=None,
+        on_preview_sound: Optional[Callable[[int], None]] = None,
+    ) -> None:
         super().__init__(parent)
         self._settings = settings
+        self._on_preview_sound_cb = on_preview_sound
+        self._fallback_sound_player: Optional[SoundPlayer] = None
         self._test_thread: Optional[_ConnectionTestThread] = None
         self.setWindowTitle("偏好与智能体设置")
         self.setModal(True)
@@ -67,7 +77,8 @@ class SettingsDialog(QDialog):
 
         self.focus_min_combo = QComboBox()
         for m in FOCUS_OPTIONS:
-            self.focus_min_combo.addItem(f"{m} 分钟", m)
+            label = "60 分钟（1 小时）" if m == 60 else f"{m} 分钟"
+            self.focus_min_combo.addItem(label, m)
         pomo_form.addRow("专注时长", self.focus_min_combo)
 
         self.break_min_combo = QComboBox()
@@ -84,6 +95,16 @@ class SettingsDialog(QDialog):
         for r in LONG_BREAK_ROUNDS_OPTIONS:
             self.rounds_combo.addItem(f"每 {r} 轮番茄", r)
         pomo_form.addRow("长休息间隔", self.rounds_combo)
+
+        self.idle_check_box = QCheckBox("离开电脑回归时确认专注时长")
+        self.idle_check_box.setToolTip("看纸质书或用 iPad 时不断表，回来再确认是否计入专注")
+        pomo_form.addRow("离席确认", self.idle_check_box)
+
+        self.idle_threshold_combo = QComboBox()
+        for m in IDLE_THRESHOLD_OPTIONS:
+            self.idle_threshold_combo.addItem(f"无操作超过 {m} 分钟", m)
+        self.idle_check_box.toggled.connect(self.idle_threshold_combo.setEnabled)
+        pomo_form.addRow("判定阈值", self.idle_threshold_combo)
 
         pomo_hint = QLabel("空闲状态下保存立即更新表盘；专注或休息进行中修改将于下一轮生效。")
         pomo_hint.setWordWrap(True)
@@ -108,6 +129,31 @@ class SettingsDialog(QDialog):
 
         self.sound_check = QCheckBox("阶段结束时播放提示音")
         ui_form.addRow("提示音", self.sound_check)
+
+        vol_row = QHBoxLayout()
+        vol_row.setSpacing(8)
+        self.sound_vol_slider = QSlider(Qt.Orientation.Horizontal)
+        self.sound_vol_slider.setRange(0, 100)
+        self.sound_vol_slider.setSingleStep(5)
+        self.sound_vol_slider.setPageStep(10)
+        vol_row.addWidget(self.sound_vol_slider, stretch=1)
+
+        self.sound_vol_label = QLabel("30%")
+        self.sound_vol_label.setMinimumWidth(36)
+        self.sound_vol_label.setStyleSheet("color: #6E6E73; background: transparent;")
+        vol_row.addWidget(self.sound_vol_label)
+
+        self.preview_sound_btn = QPushButton("试听")
+        self.preview_sound_btn.setObjectName("toolbarBtn")
+        self.preview_sound_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.preview_sound_btn.clicked.connect(self._on_preview_sound)
+        vol_row.addWidget(self.preview_sound_btn)
+
+        self.sound_vol_slider.valueChanged.connect(
+            lambda v: self.sound_vol_label.setText(f"{int(v)}%")
+        )
+        self.sound_check.toggled.connect(self._sync_sound_controls_enabled)
+        ui_form.addRow("提示音量", vol_row)
 
         self.focus_on_top_check = QCheckBox("进入专注小窗时自动置顶显示")
         ui_form.addRow("专注窗口", self.focus_on_top_check)
@@ -205,8 +251,21 @@ class SettingsDialog(QDialog):
         if idx >= 0:
             self.theme_combo.setCurrentIndex(idx)
         self.user_name_edit.setText(str(self._settings.user_name or "").strip())
-        self.sound_check.setChecked(bool(self._settings.sound_enabled))
+        sound_enabled = bool(self._settings.sound_enabled)
+        self.sound_check.setChecked(sound_enabled)
+        vol = max(0, min(100, int(getattr(self._settings, "sound_volume", 30))))
+        self.sound_vol_slider.setValue(vol)
+        self.sound_vol_label.setText(f"{vol}%")
+        self._sync_sound_controls_enabled(sound_enabled)
         self.focus_on_top_check.setChecked(bool(self._settings.focus_always_on_top))
+        idle_enabled = bool(self._settings.idle_check_enabled)
+        self.idle_check_box.setChecked(idle_enabled)
+        self.idle_threshold_combo.setEnabled(idle_enabled)
+        it_idx = self.idle_threshold_combo.findData(
+            int(self._settings.idle_threshold_minutes)
+        )
+        if it_idx >= 0:
+            self.idle_threshold_combo.setCurrentIndex(it_idx)
 
         self.api_key_edit.setText(self._settings.get_api_key())
         self.default_model_edit.setText(str(self._settings.llm_default_model))
@@ -217,6 +276,20 @@ class SettingsDialog(QDialog):
         self.r1_spin.setValue(int(self._settings.r1_consecutive_abort_threshold))
         self.r2_edit.setText(str(self._settings.r2_afternoon_check_time))
         self.r3_edit.setText(str(self._settings.r3_daily_review_time))
+
+    def _sync_sound_controls_enabled(self, enabled: bool) -> None:
+        self.sound_vol_slider.setEnabled(bool(enabled))
+        self.sound_vol_label.setEnabled(bool(enabled))
+        self.preview_sound_btn.setEnabled(bool(enabled))
+
+    def _on_preview_sound(self) -> None:
+        vol = int(self.sound_vol_slider.value())
+        if self._on_preview_sound_cb is not None:
+            self._on_preview_sound_cb(vol)
+            return
+        if self._fallback_sound_player is None:
+            self._fallback_sound_player = SoundPlayer(self._settings)
+        self._fallback_sound_player.play(kind="focus", volume_override=vol)
 
     def _on_test_connection(self) -> None:
         temp_key = self.api_key_edit.text().strip()
@@ -249,9 +322,14 @@ class SettingsDialog(QDialog):
                 "break_minutes": int(self.break_min_combo.currentData()),
                 "long_break_minutes": int(self.long_break_min_combo.currentData()),
                 "rounds_per_long_break": int(self.rounds_combo.currentData()),
+                "idle_check_enabled": self.idle_check_box.isChecked(),
+                "idle_threshold_minutes": int(
+                    self.idle_threshold_combo.currentData()
+                ),
                 "user_name": self.user_name_edit.text().strip(),
                 "theme": self.theme_combo.currentData(),
                 "sound_enabled": self.sound_check.isChecked(),
+                "sound_volume": int(self.sound_vol_slider.value()),
                 "focus_always_on_top": self.focus_on_top_check.isChecked(),
                 "llm_default_model": self.default_model_edit.text().strip()
                 or "deepseek-chat",

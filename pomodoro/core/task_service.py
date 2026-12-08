@@ -25,15 +25,58 @@ def extract_time_hhmm(iso_ts: Optional[str]) -> Tuple[str, str]:
     return dt.strftime("%H:%M"), dt.strftime("%Y-%m-%d %H:%M")
 
 
-def group_tasks_by_project(
-    tasks: List[Dict[str, Any]],
-    filter_project_id: Optional[int] = None,
-) -> List[Dict[str, Any]]:
-    """按项目轻分组待办列表，保持父子任务紧随关系。
+def format_focus_duration(minutes: int) -> str:
+    """Format accumulated focus minutes as concise Apple-style label (e.g. 45m / 1h 15m)."""
+    mins = int(minutes or 0)
+    if mins <= 0:
+        return ""
+    if mins < 60:
+        return f"{mins}m"
+    hours, rem = divmod(mins, 60)
+    if rem == 0:
+        return f"{hours}h"
+    return f"{hours}h {rem}m"
 
-    仅在未开启单项目筛选且至少有 1 个顶层任务归属项目时输出分组头；
-    否则返回单一无标题组（header=None）。
-    """
+
+def format_deadline_countdown(
+    target_date: Optional[str],
+    today: Optional[date] = None,
+) -> Optional[Tuple[str, bool]]:
+    """Return (label, is_urgent) if target_date is overdue or within 7 days, else None."""
+    clean = (target_date or "").strip()
+    if not clean:
+        return None
+    try:
+        parsed = date.fromisoformat(clean[:10])
+    except ValueError:
+        return None
+    ref_today = today or date.today()
+    delta = (parsed - ref_today).days
+    if delta < 0:
+        return f"已超期 {abs(delta)} 天", True
+    if delta == 0:
+        return "今日截止", True
+    if delta <= 3:
+        return f"剩 {delta} 天", True
+    if delta <= 7:
+        return f"剩 {delta} 天", False
+    return None
+
+
+def _deadline_sort_rank(target_date: Optional[str], today: date) -> int:
+    clean = (target_date or "").strip()
+    if not clean:
+        return 9999
+    try:
+        delta = (date.fromisoformat(clean[:10]) - today).days
+    except ValueError:
+        return 9999
+    return delta if delta <= 7 else 9999
+
+
+def _build_branch_expander(
+    tasks: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], Any]:
     children_map: Dict[int, List[Dict[str, Any]]] = {}
     top_tasks: List[Dict[str, Any]] = []
     id_set = {int(t["id"]) for t in tasks}
@@ -50,6 +93,20 @@ def group_tasks_by_project(
             branch.append((child, True))
         return branch
 
+    return top_tasks, _expand_branch
+
+
+def group_tasks_by_project(
+    tasks: List[Dict[str, Any]],
+    filter_project_id: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """按项目轻分组待办列表，保持父子任务紧随关系。
+
+    仅在未开启单项目筛选且至少有 1 个顶层任务归属项目时输出分组头；
+    否则返回单一无标题组（header=None）。
+    """
+    top_tasks, _expand_branch = _build_branch_expander(tasks)
+
     has_any_project = any(
         t.get("project_id") is not None and t.get("project_name")
         for t in top_tasks
@@ -63,12 +120,13 @@ def group_tasks_by_project(
                 "header": None,
                 "project_id": None,
                 "project_color": None,
+                "project_target_date": None,
                 "items": flat,
             }
         ]
 
     project_order: List[int] = []
-    project_meta: Dict[int, Tuple[str, str]] = {}
+    project_meta: Dict[int, Tuple[str, str, Optional[str]]] = {}
     project_items: Dict[int, List[Tuple[Dict[str, Any], bool]]] = {}
     unassigned_items: List[Tuple[Dict[str, Any], bool]] = []
 
@@ -82,6 +140,7 @@ def group_tasks_by_project(
                 project_meta[pid_int] = (
                     p_name,
                     str(t.get("project_color") or "#0071E3"),
+                    t.get("project_target_date"),
                 )
                 project_items[pid_int] = []
             project_items[pid_int].extend(_expand_branch(t))
@@ -90,12 +149,13 @@ def group_tasks_by_project(
 
     groups: List[Dict[str, Any]] = []
     for pid_int in project_order:
-        p_name, p_color = project_meta[pid_int]
+        p_name, p_color, p_target_date = project_meta[pid_int]
         groups.append(
             {
                 "header": p_name,
                 "project_id": pid_int,
                 "project_color": p_color,
+                "project_target_date": p_target_date,
                 "items": project_items[pid_int],
             }
         )
@@ -105,10 +165,82 @@ def group_tasks_by_project(
                 "header": "零散事项",
                 "project_id": None,
                 "project_color": None,
+                "project_target_date": None,
                 "items": unassigned_items,
             }
         )
     return groups
+
+
+def organize_todo_pool(
+    tasks: List[Dict[str, Any]],
+    sort_mode: str = "project",
+    filter_project_id: Optional[int] = None,
+    today: Optional[date] = None,
+) -> List[Dict[str, Any]]:
+    """Organize todo pool into display groups by 'project', 'urgency', or 'time'."""
+    mode = sort_mode if sort_mode in ("project", "urgency", "time") else "project"
+    ref_today = today or date.today()
+
+    if mode == "project":
+        groups = group_tasks_by_project(tasks, filter_project_id=filter_project_id)
+        if len(groups) > 1:
+            project_groups = []
+            unassigned_groups = []
+            for idx, grp in enumerate(groups):
+                if grp.get("project_id") is None:
+                    unassigned_groups.append(grp)
+                else:
+                    has_high = any(
+                        t.get("status") != "done" and int(t.get("priority", 2)) == 1
+                        for t, _ in grp["items"]
+                    )
+                    deadline_rank = _deadline_sort_rank(
+                        grp.get("project_target_date"), ref_today
+                    )
+                    project_groups.append(
+                        ((0 if has_high else 1, deadline_rank, idx), grp)
+                    )
+            project_groups.sort(key=lambda pair: pair[0])
+            return [grp for _, grp in project_groups] + unassigned_groups
+        return groups
+
+    top_tasks, _expand_branch = _build_branch_expander(tasks)
+    if mode == "urgency":
+        ordered_top = sorted(
+            top_tasks,
+            key=lambda t: (
+                1 if t.get("status") == "done" else 0,
+                int(t.get("priority", 2)),
+                0 if t.get("is_carried_over") else 1,
+                _deadline_sort_rank(t.get("project_target_date"), ref_today),
+                str(t.get("task_date") or ""),
+                int(t["id"]),
+            ),
+        )
+    else:
+        ordered_top = sorted(
+            top_tasks,
+            key=lambda t: (
+                -int(t.get("actual_focus_minutes") or 0),
+                1 if t.get("status") == "done" else 0,
+                int(t.get("priority", 2)),
+                int(t["id"]),
+            ),
+        )
+
+    flat_items: List[Tuple[Dict[str, Any], bool]] = []
+    for t in ordered_top:
+        flat_items.extend(_expand_branch(t))
+    return [
+        {
+            "header": None,
+            "project_id": None,
+            "project_color": None,
+            "project_target_date": None,
+            "items": flat_items,
+        }
+    ]
 
 
 def _today_str(now: Optional[datetime] = None) -> str:
@@ -420,7 +552,7 @@ class TaskService:
         today_str = (
             _validate_date_str(today_date) if today_date else _today_str()
         )
-        params: List[Any] = [today_str, today_str]
+        params: List[Any] = [today_str, today_str, today_str]
         proj_clause = ""
         if project_id is not None:
             proj_clause = " AND t.project_id = ?"
@@ -429,9 +561,22 @@ class TaskService:
         with self._db.connection() as conn:
             rows = conn.execute(
                 f"""
-                SELECT t.*, p.name AS project_name, p.color AS project_color
+                SELECT t.*,
+                       p.name AS project_name,
+                       p.color AS project_color,
+                       p.target_date AS project_target_date,
+                       COALESCE(pl.actual_focus_minutes, 0) AS actual_focus_minutes,
+                       COALESCE(pl.today_focus_minutes, 0) AS today_focus_minutes
                   FROM tasks t
                   LEFT JOIN projects p ON t.project_id = p.id
+                  LEFT JOIN (
+                      SELECT task_id,
+                             COALESCE(SUM(actual_minutes), 0) AS actual_focus_minutes,
+                             COALESCE(SUM(CASE WHEN substr(started_at, 1, 10) = ? THEN actual_minutes ELSE 0 END), 0) AS today_focus_minutes
+                        FROM pomodoro_logs
+                       WHERE task_id IS NOT NULL
+                       GROUP BY task_id
+                  ) pl ON pl.task_id = t.id
                  WHERE t.deleted_at IS NULL
                    AND t.status != 'archived'
                    AND (
@@ -454,6 +599,8 @@ class TaskService:
         result: List[Dict[str, Any]] = []
         for r in rows:
             item = _row_to_dict(r)
+            item["actual_focus_minutes"] = int(item.get("actual_focus_minutes") or 0)
+            item["today_focus_minutes"] = int(item.get("today_focus_minutes") or 0)
             item["is_carried_over"] = bool(
                 item["status"] != "done" and item["task_date"] < today_str
             )

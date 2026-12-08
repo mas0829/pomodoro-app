@@ -4,27 +4,46 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 import html
+import math
 from typing import Any, Callable, Dict, List, Optional
 
-from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+    pyqtSignal,
+)
 from PyQt6.QtGui import (
     QAction,
     QCloseEvent,
     QColor,
     QContextMenuEvent,
+    QCursor,
     QDesktopServices,
+    QFontMetrics,
     QKeySequence,
     QMouseEvent,
     QMoveEvent,
     QPainter,
+    QPalette,
     QResizeEvent,
     QShortcut,
 )
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -46,9 +65,16 @@ from .abort_dialog import AbortDialog
 from .agent.engine import AgentEngine
 from .agent.worker import AgentWorker
 from .chat_panel import ChatPanel
-from .core.pomodoro_service import PomodoroService
+from .core.pomodoro_service import PomodoroService, format_effect_digest
 from .core.project_service import ProjectService
-from .core.task_service import TaskService, extract_time_hhmm, group_tasks_by_project
+from .core.task_service import (
+    TaskService,
+    extract_time_hhmm,
+    format_deadline_countdown,
+    format_focus_duration,
+    group_tasks_by_project,
+    organize_todo_pool,
+)
 from .dial import TomatoDial
 from .focus_capsule import FocusCapsuleWindow
 from .gift_profile import (
@@ -57,6 +83,7 @@ from .gift_profile import (
     get_greeting_period,
 )
 from .icons import build_gear_icon, build_gemini_sparkle_icon
+from .idle_confirm_dialog import IdleConfirmDialog
 from .project_dialog import ProjectDialog
 from .quotes import (
     format_quote_display,
@@ -162,6 +189,57 @@ class _DrawerGrabberButton(QPushButton):
         painter.end()
 
 
+class _FocusPulseDot(QWidget):
+    """专注进行中的柔和同心呼吸光点，随主题强调色自适应。"""
+
+    def __init__(self, settings, parent=None) -> None:
+        super().__init__(parent)
+        self._settings = settings
+        self._phase = 0.0
+        self.setFixedSize(14, 14)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._timer = QTimer(self)
+        self._timer.setInterval(50)
+        self._timer.timeout.connect(self._on_step)
+
+    def set_active(self, active: bool) -> None:
+        self.setVisible(active)
+        if active:
+            self._phase = 0.0
+            if not self._timer.isActive():
+                self._timer.start()
+            self.update()
+        else:
+            self._timer.stop()
+
+    def hideEvent(self, event) -> None:
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def _on_step(self) -> None:
+        self._phase = (self._phase + 0.12) % (2.0 * math.pi)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        base = QColor(get_theme(self._settings.theme)["accent"])
+        wave = 0.5 - 0.5 * math.cos(self._phase)
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+
+        halo = QColor(base)
+        halo.setAlpha(int(28 + 44 * wave))
+        halo_r = 5.0 + 1.5 * wave
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(halo)
+        painter.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
+
+        painter.setBrush(base)
+        painter.drawEllipse(QPointF(cx, cy), 3.0, 3.0)
+        painter.end()
+
+
 class _InlineNameEdit(QLineEdit):
     """左上角称呼行内编辑框：回车或失焦保存，Esc 取消。"""
 
@@ -194,12 +272,29 @@ class _GreetingBox(QWidget):
         super().leaveEvent(event)
 
 
+class _TaskDrawerWidget(QWidget):
+    """待办/项目抽屉容器：通知鼠标移入/移出以便空闲时自动收起。"""
+
+    mouse_entered = pyqtSignal()
+    mouse_left = pyqtSignal()
+
+    def enterEvent(self, event) -> None:
+        self.mouse_entered.emit()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.mouse_left.emit()
+        super().leaveEvent(event)
+
+
 class _TodoRowWidget(QFrame):
-    """Minimal inline task row: checkbox, title, hover-only project button, and '×' action."""
+    """Minimal inline task row: checkbox, priority mark, title, time badge, hover actions & 2px time bar."""
 
     toggled = pyqtSignal(int, bool)
     delete_clicked = pyqtSignal(int)
     project_clicked = pyqtSignal(int, object)
+    priority_clicked = pyqtSignal(int, object)
+    double_clicked = pyqtSignal(int)
 
     def __init__(
         self,
@@ -208,13 +303,22 @@ class _TodoRowWidget(QFrame):
         is_selected: bool = False,
         is_focusing: bool = False,
         is_dimmed: bool = False,
+        focus_ratio: float = 0.0,
+        show_project_dot: bool = False,
+        theme_key: str = "sakura_mist",
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.task_id = int(task["id"])
         is_done = task["status"] == "done"
+        prio = int(task.get("priority", 2))
         self._is_done = is_done
+        self._priority = prio
+        self._is_focusing = bool(is_focusing)
         self._menu_open = False
+        self._focus_ratio = max(0.0, min(1.0, float(focus_ratio)))
+        self._theme_key = theme_key
+        theme_tokens = get_theme(theme_key)
 
         if is_focusing or is_selected:
             self.setObjectName("todoRowActive")
@@ -222,8 +326,8 @@ class _TodoRowWidget(QFrame):
             self.setObjectName("todoRow")
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 6, 8, 6)
-        layout.setSpacing(8)
+        layout.setContentsMargins(10, 6, 8, 7)
+        layout.setSpacing(7)
 
         if is_child:
             indent = QLabel("↳")
@@ -237,8 +341,32 @@ class _TodoRowWidget(QFrame):
         )
         layout.addWidget(self.checkbox)
 
+        p_name = str(task.get("project_name") or "").strip()
+        p_color = str(task.get("project_color") or "#0071E3")
+        if show_project_dot and p_name:
+            dot_lbl = QLabel("●")
+            dot_lbl.setStyleSheet(
+                f"color: {p_color}; font-size: 9px; background: transparent;"
+            )
+            dot_lbl.setToolTip(f"所属项目：{p_name}")
+            layout.addWidget(dot_lbl)
+
+        if not is_done and prio == 1:
+            exclaim_btn = QPushButton("!")
+            exclaim_btn.setObjectName("prioExclaimBtn")
+            exclaim_btn.setFlat(True)
+            exclaim_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            exclaim_btn.setToolTip("高优先级（点击调整优先级）")
+            exclaim_btn.clicked.connect(
+                lambda checked=False, btn=exclaim_btn: self.priority_clicked.emit(
+                    self.task_id, btn
+                )
+            )
+            layout.addWidget(exclaim_btn)
+
         title_lbl = QLabel(task["title"])
         title_lbl.setWordWrap(False)
+        self._title_lbl = title_lbl
         if is_done:
             font = title_lbl.font()
             font.setStrikeOut(True)
@@ -246,6 +374,11 @@ class _TodoRowWidget(QFrame):
             title_lbl.setStyleSheet("color: #8E8E93; background: transparent;")
         elif is_dimmed:
             title_lbl.setStyleSheet("color: #9A9AA0; background: transparent;")
+        elif prio == 3:
+            title_lbl.setStyleSheet(
+                f"color: {theme_tokens['muted']}; background: transparent;"
+            )
+            title_lbl.setToolTip("低优先级")
         else:
             title_lbl.setStyleSheet("background: transparent;")
         layout.addWidget(title_lbl, stretch=1)
@@ -255,21 +388,29 @@ class _TodoRowWidget(QFrame):
             focusing_lbl.setObjectName("focusingTag")
             layout.addWidget(focusing_lbl)
 
-        if not is_done and int(task["priority"]) == 1:
-            prio_lbl = QLabel("高优")
-            prio_lbl.setObjectName("highPrioTag")
-            layout.addWidget(prio_lbl)
-
         if task.get("is_carried_over"):
             carry_lbl = QLabel("启动一下")
             carry_lbl.setObjectName("carryTag")
             layout.addWidget(carry_lbl)
 
+        actual_mins = int(task.get("actual_focus_minutes") or 0)
+        today_mins = int(task.get("today_focus_minutes") or 0)
         done_pomos = int(task.get("completed_pomodoros") or 0)
-        if done_pomos > 0:
-            pomo_lbl = QLabel(f"🍅×{done_pomos}")
-            pomo_lbl.setObjectName("pomoBadge")
-            layout.addWidget(pomo_lbl)
+        if actual_mins > 0 or done_pomos > 0:
+            badge_text = (
+                format_focus_duration(actual_mins)
+                if actual_mins > 0
+                else f"🍅×{done_pomos}"
+            )
+            time_badge = QLabel(badge_text)
+            time_badge.setObjectName("focusTimeBadge")
+            if actual_mins > 0:
+                time_badge.setToolTip(
+                    f"累计专注 {actual_mins} 分钟 · 今日 {today_mins} 分钟 · 已完成 {done_pomos} 个番茄"
+                )
+            else:
+                time_badge.setToolTip(f"已完成 {done_pomos} 个番茄")
+            layout.addWidget(time_badge)
 
         if is_done:
             hhmm, full_ts = extract_time_hhmm(task.get("completed_at"))
@@ -279,8 +420,17 @@ class _TodoRowWidget(QFrame):
                 time_lbl.setToolTip(f"完成于 {full_ts}")
                 layout.addWidget(time_lbl)
 
-        p_name = str(task.get("project_name") or "").strip()
-        p_color = str(task.get("project_color") or "#0071E3")
+        prio_labels = {1: "高优 ▾", 2: "中优 ▾", 3: "低优 ▾"}
+        self._prio_btn = QPushButton(prio_labels.get(prio, "中优 ▾"))
+        self._prio_btn.setObjectName("rowPrioBtn")
+        self._prio_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._prio_btn.setToolTip("点击调整优先级")
+        self._prio_btn.setVisible(False)
+        self._prio_btn.clicked.connect(
+            lambda: self.priority_clicked.emit(self.task_id, self._prio_btn)
+        )
+        layout.addWidget(self._prio_btn)
+
         self._proj_btn = QPushButton(f"● {p_name} ▾" if p_name else "+ 项目")
         self._proj_btn.setObjectName("rowProjectBtn")
         self._proj_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -307,18 +457,76 @@ class _TodoRowWidget(QFrame):
         del_btn.clicked.connect(lambda: self.delete_clicked.emit(self.task_id))
         layout.addWidget(del_btn)
 
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._focus_ratio <= 0.0:
+            return
+        avail_w = max(0.0, float(self.width()) - 20.0)
+        if avail_w <= 4.0:
+            return
+        bar_w = max(12.0, min(avail_w, avail_w * self._focus_ratio))
+        bar_color = QColor(get_theme(self._theme_key)["tomato_accent"])
+        if self._is_done:
+            bar_color.setAlpha(48)
+        elif self._theme_key == "dark":
+            bar_color.setAlpha(110)
+        else:
+            bar_color.setAlpha(82)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(bar_color)
+        painter.drawRoundedRect(
+            QRectF(10.0, float(self.height()) - 3.0, bar_w, 2.0),
+            1.0,
+            1.0,
+        )
+        painter.end()
+
+    def set_visual_state(self, is_selected: bool, is_dimmed: bool) -> None:
+        """Update row highlight and dimmed title in place without rebuilding the list."""
+        target_obj = "todoRowActive" if (self._is_focusing or is_selected) else "todoRow"
+        if self.objectName() != target_obj:
+            self.setObjectName(target_obj)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        if self._is_done:
+            return
+        if is_dimmed:
+            self._title_lbl.setStyleSheet("color: #9A9AA0; background: transparent;")
+        elif self._priority == 3:
+            muted = get_theme(self._theme_key)["muted"]
+            self._title_lbl.setStyleSheet(f"color: {muted}; background: transparent;")
+        else:
+            self._title_lbl.setStyleSheet("background: transparent;")
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if (
+            not self._is_done
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            child = self.childAt(event.position().toPoint())
+            if not isinstance(child, (QCheckBox, QPushButton)):
+                self.double_clicked.emit(self.task_id)
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
+
     def set_menu_open(self, opened: bool) -> None:
         self._menu_open = bool(opened)
         if not opened and not self.underMouse():
+            self._prio_btn.setVisible(False)
             self._proj_btn.setVisible(False)
 
     def enterEvent(self, event) -> None:
         if not self._is_done:
+            self._prio_btn.setVisible(True)
             self._proj_btn.setVisible(True)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
         if not self._menu_open:
+            self._prio_btn.setVisible(False)
             self._proj_btn.setVisible(False)
         super().leaveEvent(event)
 
@@ -607,8 +815,11 @@ class MainWindow(QWidget):
         self._editing_name = False
         self._greeting_hovered = False
         self._mini_mode = "none"
+        self._last_phase = Phase.IDLE
         self._in_focus_mode = False
         self._in_capsule_mode = False
+        self._focus_hovered = False
+        self._focus_overlay_target_visible = False
         self._break_expanded = False
         self._break_temp_top = False
         self._rest_tip_index = 0
@@ -625,6 +836,12 @@ class MainWindow(QWidget):
         self._pos_save_timer.setSingleShot(True)
         self._pos_save_timer.setInterval(300)
         self._pos_save_timer.timeout.connect(self._persist_focus_window_pos)
+        self._drawer_auto_collapse_timer = QTimer(self)
+        self._drawer_auto_collapse_timer.setSingleShot(True)
+        self._drawer_auto_collapse_timer.setInterval(600)
+        self._drawer_auto_collapse_timer.timeout.connect(
+            self._on_drawer_auto_collapse_timeout
+        )
         self._capsule = FocusCapsuleWindow()
         now_init = datetime.now()
         self._quote_offset = 0
@@ -636,6 +853,9 @@ class MainWindow(QWidget):
         self.setWindowTitle(format_app_title(self._current_user_name()))
         self.resize(int(settings.window_width), int(settings.window_height))
         self.setMinimumSize(900, 640)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAutoFillBackground(True)
+        self._sync_window_bg_palette()
 
         self._build_ui()
         self._connect_signals()
@@ -687,6 +907,7 @@ class MainWindow(QWidget):
         left_card.setObjectName("cardPanel")
         self._left_card = left_card
         left_layout = QVBoxLayout(left_card)
+        self._left_layout = left_layout
         left_layout.setContentsMargins(24, 20, 24, 18)
         left_layout.setSpacing(12)
 
@@ -772,15 +993,22 @@ class MainWindow(QWidget):
         # Centered Focus Banner / Target Picker + 6s Positive Encouragement + Idle-Only Duration Pills
         self.focus_banner_widget = QWidget()
         self.focus_banner_widget.setObjectName("transparentContainer")
+        self.focus_banner_widget.setMinimumHeight(18)
         fb_layout = QHBoxLayout(self.focus_banner_widget)
         fb_layout.setContentsMargins(0, 0, 0, 0)
-        fb_layout.setSpacing(2)
+        fb_layout.setSpacing(5)
         fb_layout.addStretch()
+
+        self.focus_pulse_dot = _FocusPulseDot(self._settings)
+        self.focus_pulse_dot.setVisible(False)
+        fb_layout.addWidget(
+            self.focus_pulse_dot, alignment=Qt.AlignmentFlag.AlignVCenter
+        )
 
         self.focus_banner = QLabel("准备专注 ·")
         self.focus_banner.setObjectName("focusBanner")
         self.focus_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.focus_banner.setWordWrap(True)
+        self.focus_banner.setWordWrap(False)
         fb_layout.addWidget(self.focus_banner)
 
         self.focus_target_btn = QPushButton("自由专注 ▾")
@@ -812,7 +1040,7 @@ class MainWindow(QWidget):
 
         self.focus_pill_btn = QPushButton()
         self.focus_pill_btn.setObjectName("applePillSelect")
-        self.focus_pill_btn.setToolTip("点击切换专注时长（最高 45 分钟）")
+        self.focus_pill_btn.setToolTip("点击切换专注时长（最高 60 分钟）")
         self.focus_pill_btn.clicked.connect(self._open_focus_duration_menu)
         dur_layout.addWidget(self.focus_pill_btn)
 
@@ -922,19 +1150,17 @@ class MainWindow(QWidget):
         self.start_btn.setMinimumWidth(140)
 
         self.pause_btn = QPushButton("暂停")
-        self.pause_btn.setMinimumWidth(104)
+        self.pause_btn.setMinimumWidth(92)
 
         self.abort_btn = QPushButton("不继续")
         self.abort_btn.setObjectName("dangerButton")
-        self.abort_btn.setMinimumWidth(104)
+        self.abort_btn.setMinimumWidth(92)
 
         self.skip_break_btn = QPushButton("跳过休息")
         self.skip_break_btn.setMinimumWidth(130)
 
         for btn in (
             self.start_btn,
-            self.pause_btn,
-            self.abort_btn,
             self.skip_break_btn,
         ):
             controls.addWidget(btn)
@@ -942,8 +1168,10 @@ class MainWindow(QWidget):
         left_layout.addWidget(self.controls_widget)
 
         # Task Section Container (hidden during focused mini-window mode)
-        self.task_section_widget = QWidget()
+        self.task_section_widget = _TaskDrawerWidget()
         self.task_section_widget.setObjectName("transparentContainer")
+        self.task_section_widget.mouse_entered.connect(self._on_drawer_mouse_entered)
+        self.task_section_widget.mouse_left.connect(self._on_drawer_mouse_left)
         task_section_layout = QVBoxLayout(self.task_section_widget)
         task_section_layout.setContentsMargins(0, 4, 0, 0)
         task_section_layout.setSpacing(6)
@@ -982,6 +1210,17 @@ class MainWindow(QWidget):
         main_nav_layout.addWidget(self.projects_tab_btn)
 
         main_nav_layout.addStretch()
+
+        self.todo_sort_btn = QPushButton("按项目 ▾")
+        self.todo_sort_btn.setObjectName("todoSortBtn")
+        self.todo_sort_btn.setFlat(True)
+        self.todo_sort_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.todo_sort_btn.setToolTip("切换待办视图与排序方式")
+        self.todo_sort_btn.clicked.connect(self._open_todo_sort_menu)
+        self._sync_todo_sort_btn()
+        main_nav_layout.addWidget(
+            self.todo_sort_btn, alignment=Qt.AlignmentFlag.AlignVCenter
+        )
 
         self.projects_tab_actions = QWidget()
         self.projects_tab_actions.setObjectName("transparentContainer")
@@ -1123,7 +1362,8 @@ class MainWindow(QWidget):
         todo_layout.addLayout(add_row)
 
         self.todo_list = QListWidget()
-        self.todo_list.setMinimumHeight(150)
+        self.todo_list.setMinimumHeight(0)
+        self.todo_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.todo_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         todo_layout.addWidget(self.todo_list, stretch=1)
         self.task_stack.addWidget(todo_page)
@@ -1141,7 +1381,7 @@ class MainWindow(QWidget):
         self.projects_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
-        self.projects_scroll.setMinimumHeight(150)
+        self.projects_scroll.setMinimumHeight(0)
         self._projects_container = QWidget()
         self._projects_container.setObjectName("transparentContainer")
         self._projects_feed_layout = QVBoxLayout(self._projects_container)
@@ -1173,7 +1413,8 @@ class MainWindow(QWidget):
         done_layout.addLayout(filter_row)
 
         self.history_list = QListWidget()
-        self.history_list.setMinimumHeight(150)
+        self.history_list.setMinimumHeight(0)
+        self.history_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         done_layout.addWidget(self.history_list, stretch=1)
         self.task_stack.addWidget(done_page)
 
@@ -1192,7 +1433,8 @@ class MainWindow(QWidget):
         trash_layout.addWidget(trash_notice)
 
         self.trash_list = QListWidget()
-        self.trash_list.setMinimumHeight(150)
+        self.trash_list.setMinimumHeight(0)
+        self.trash_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         trash_layout.addWidget(self.trash_list, stretch=1)
         self.task_stack.addWidget(trash_page)
 
@@ -1265,6 +1507,25 @@ class MainWindow(QWidget):
         self._hover_toolbar.adjustSize()
         self._hover_toolbar.hide()
 
+        self._focus_controls_overlay = QFrame(self._left_card)
+        self._focus_controls_overlay.setObjectName("focusControlsOverlay")
+        overlay_layout = QHBoxLayout(self._focus_controls_overlay)
+        overlay_layout.setContentsMargins(8, 6, 8, 6)
+        overlay_layout.setSpacing(8)
+        overlay_layout.addWidget(self.pause_btn)
+        overlay_layout.addWidget(self.abort_btn)
+        self._focus_controls_overlay.adjustSize()
+        self._focus_overlay_opacity = QGraphicsOpacityEffect(self._focus_controls_overlay)
+        self._focus_overlay_opacity.setOpacity(0.0)
+        self._focus_controls_overlay.setGraphicsEffect(self._focus_overlay_opacity)
+        self._focus_overlay_anim = QPropertyAnimation(
+            self._focus_overlay_opacity, b"opacity", self
+        )
+        self._focus_overlay_anim.setDuration(160)
+        self._focus_overlay_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._focus_overlay_anim.finished.connect(self._on_focus_overlay_anim_finished)
+        self._focus_controls_overlay.hide()
+
         self._refresh_top_menu_icon()
         self._update_sidebar_btn_label()
         self._apply_task_panel_visibility()
@@ -1291,6 +1552,8 @@ class MainWindow(QWidget):
         self._engine.pause_changed.connect(self._on_pause_changed)
         self._engine.focus_completed.connect(lambda _rec: self.refresh_all())
         self._engine.focus_aborted.connect(lambda _rec: self.refresh_all())
+        self._engine.idle_return_detected.connect(self._on_idle_return_detected)
+        self._engine.idle_finish_pending.connect(self._on_idle_finish_pending)
 
         self.start_btn.clicked.connect(self._on_start)
         self.pause_btn.clicked.connect(self._engine.toggle_pause)
@@ -1301,6 +1564,7 @@ class MainWindow(QWidget):
         self.task_input.returnPressed.connect(self._on_add_task)
         self.add_task_btn.clicked.connect(self._on_add_task)
         self.todo_list.itemClicked.connect(self._on_todo_item_clicked)
+        self.todo_list.itemDoubleClicked.connect(self._on_todo_item_double_clicked)
         self.todo_list.customContextMenuRequested.connect(self._on_task_context_menu)
 
         self.history_range_combo.currentIndexChanged.connect(
@@ -1358,7 +1622,10 @@ class MainWindow(QWidget):
         self.break_pill_btn.setText(f"休息 {b_min} 分 ▾")
 
     def _open_focus_duration_menu(self) -> None:
-        items = [(f"{m} 分钟", m) for m in FOCUS_OPTIONS]
+        items = [
+            ("60 分钟（1 小时）" if m == 60 else f"{m} 分钟", m)
+            for m in FOCUS_OPTIONS
+        ]
         self._exec_checkable_menu(
             self.focus_pill_btn,
             items,
@@ -1546,6 +1813,42 @@ class MainWindow(QWidget):
             self._current_tab == 0 and self._today_done_count > 0
         )
 
+    def _sync_todo_sort_btn(self) -> None:
+        mode = str(getattr(self._settings, "todo_sort_mode", "project") or "project")
+        labels = {
+            "project": "按项目 ▾",
+            "urgency": "按紧要度 ▾",
+            "time": "按耗时 ▾",
+        }
+        self.todo_sort_btn.setText(labels.get(mode, "按项目 ▾"))
+
+    def _open_todo_sort_menu(self) -> None:
+        cur = str(getattr(self._settings, "todo_sort_mode", "project") or "project")
+        options = (
+            ("按项目分组（默认）", "project"),
+            ("按紧要度（高优优先）", "urgency"),
+            ("按累计耗时（投入最多优先）", "time"),
+        )
+        menu = QMenu(self)
+        for label, mode in options:
+            act = QAction(label, menu)
+            act.setCheckable(True)
+            act.setChecked(cur == mode)
+            act.triggered.connect(
+                lambda checked=False, m=mode: self._on_select_todo_sort_mode(m)
+            )
+            menu.addAction(act)
+        anchor = self.todo_sort_btn.mapToGlobal(self.todo_sort_btn.rect().bottomRight())
+        menu_w = menu.sizeHint().width()
+        menu.exec(QPoint(anchor.x() - menu_w, anchor.y()))
+
+    def _on_select_todo_sort_mode(self, mode: str) -> None:
+        if mode not in ("project", "urgency", "time"):
+            mode = "project"
+        self._settings.set("todo_sort_mode", mode)
+        self._sync_todo_sort_btn()
+        self._refresh_todo_list()
+
     def _switch_task_tab(self, index: int) -> None:
         if index in (0, 1):
             self._last_main_tab = index
@@ -1554,6 +1857,7 @@ class MainWindow(QWidget):
         is_subpage = index in (2, 3)
         self.main_tab_bar_widget.setVisible(not is_subpage)
         self.subpage_nav_widget.setVisible(is_subpage)
+        self.todo_sort_btn.setVisible(index == 0)
         self.projects_tab_actions.setVisible(index == 1)
         self.empty_trash_btn.setVisible(index == 3)
         self._sync_progress_ribbon_visibility()
@@ -1570,7 +1874,7 @@ class MainWindow(QWidget):
 
     def _refresh_stats_pill(self) -> None:
         summary = self._tasks.get_today_summary()
-        stats = self._pomodoro.get_stats(days=1)
+        stats = self._pomodoro.get_stats(days=7)
         today_st = stats["today"]
         today_str = date.today().strftime("%m月%d日")
         self.stats_pill.setText(
@@ -1580,6 +1884,8 @@ class MainWindow(QWidget):
             f"今日已完成 {today_st['completed_count']} 个番茄（{today_st['focus_minutes']} 分钟），"
             f"事项进度 {summary['done']}/{summary['total']}"
         )
+        digest_text, digest_tip = format_effect_digest(stats)
+        self.chat_panel.update_effect_summary(digest_text, digest_tip)
 
     def _resolve_bound_task_title(self) -> str:
         target_id = (
@@ -1603,10 +1909,10 @@ class MainWindow(QWidget):
         minutes, seconds = divmod(max(0, int(remaining)), 60)
         time_text = f"{minutes:02d}:{seconds:02d}"
         is_long = phase == Phase.LONG_BREAK
-        title = "🌿 长休息" if is_long else "☕ 短休息"
-        self.break_card_title.setText(title)
+        base_title = "🌿 长休息" if is_long else "☕ 短休息"
+        self.break_card_title.setText(f"🎉 本轮专注完成 · {base_title}")
         self.break_time_label.setText(time_text)
-        self.break_strip_title.setText(f"{title} · {time_text}")
+        self.break_strip_title.setText(f"{base_title} · {time_text}")
         permille = (
             max(0, min(1000, int(((total - remaining) / total) * 1000)))
             if total > 0
@@ -1615,18 +1921,84 @@ class MainWindow(QWidget):
         self.break_card_progress.setValue(permille)
         self.break_strip_progress.setValue(permille)
 
+    def _cursor_in_task_drawer(self) -> bool:
+        if not self.task_section_widget.isVisible():
+            return False
+        local_pos = self.task_section_widget.mapFromGlobal(QCursor.pos())
+        return self.task_section_widget.rect().contains(local_pos)
+
+    def _drawer_has_active_interaction(self) -> bool:
+        if self._add_menu_open:
+            return True
+        if self.task_input.hasFocus() or bool(self.task_input.text().strip()):
+            return True
+        if self.history_search_edit.hasFocus() or bool(
+            self.history_search_edit.text().strip()
+        ):
+            return True
+        if QApplication.activePopupWidget() is not None:
+            return True
+        if QApplication.activeModalWidget() is not None:
+            return True
+        return False
+
+    def _on_drawer_mouse_entered(self) -> None:
+        self._drawer_auto_collapse_timer.stop()
+
+    def _on_drawer_mouse_left(self) -> None:
+        if (
+            self._is_mini_mode()
+            or self._break_expanded
+            or not bool(self._settings.task_panel_visible)
+        ):
+            return
+        self._drawer_auto_collapse_timer.start(600)
+
+    def _on_drawer_auto_collapse_timeout(self) -> None:
+        if (
+            self._is_mini_mode()
+            or self._break_expanded
+            or not bool(self._settings.task_panel_visible)
+        ):
+            return
+        if self._cursor_in_task_drawer():
+            return
+        if self._drawer_has_active_interaction():
+            self._drawer_auto_collapse_timer.start(600)
+            return
+        self._settings.set("task_panel_visible", False)
+        self._apply_task_panel_visibility()
+        self._sync_focus_controls()
+
     def _apply_task_panel_visibility(self) -> None:
         if self._is_mini_mode():
+            self._drawer_auto_collapse_timer.stop()
             self.task_section_widget.setVisible(False)
             self.quote_label.setVisible(False)
             self.expand_task_bar.setVisible(False)
+            self._left_layout.setSpacing(12)
+            self.dial.setMinimumSize(220, 220)
+            self._left_layout.setStretchFactor(self.dial, 2)
             return
         vis = bool(self._settings.task_panel_visible)
+        if not vis:
+            self._drawer_auto_collapse_timer.stop()
         self.task_section_widget.setVisible(vis)
-        self.quote_label.setVisible(True)
+        self.quote_label.setVisible(not vis)
         self.expand_task_bar.setVisible(not vis)
+        if vis:
+            self._left_layout.setSpacing(8)
+            self.dial.setMinimumSize(150, 150)
+            self._left_layout.setStretchFactor(self.dial, 1)
+            self._left_layout.setStretchFactor(self.task_section_widget, 2)
+        else:
+            self._left_layout.setSpacing(12)
+            self.dial.setMinimumSize(220, 220)
+            self._left_layout.setStretchFactor(self.dial, 2)
+            self._left_layout.setStretchFactor(self.task_section_widget, 2)
 
     def _on_toggle_task_panel(self) -> None:
+        self._drawer_auto_collapse_timer.stop()
         new_vis = not bool(self._settings.task_panel_visible)
         self._settings.set("task_panel_visible", new_vis)
         self._apply_task_panel_visibility()
@@ -1666,15 +2038,38 @@ class MainWindow(QWidget):
             target_text = title if title else "自由专注"
             self.focus_target_btn.setVisible(False)
             self.focus_banner.setVisible(True)
+            self.focus_banner.setToolTip(target_text)
             if paused:
-                self.focus_banner.setText(f"⏸ 已暂停 · {target_text}")
+                self.focus_pulse_dot.set_active(False)
                 self.focus_banner.setObjectName("focusBanner")
+                self.focus_banner.style().unpolish(self.focus_banner)
+                self.focus_banner.style().polish(self.focus_banner)
+                fm = QFontMetrics(self.focus_banner.font())
+                self.focus_banner.setText(
+                    fm.elidedText(
+                        f"⏸ 已暂停 · {target_text}",
+                        Qt.TextElideMode.ElideRight,
+                        252,
+                    )
+                )
             else:
-                self.focus_banner.setText(f"● 正在专注 · {target_text}")
+                self.focus_pulse_dot.set_active(True)
                 self.focus_banner.setObjectName("focusBannerActive")
+                self.focus_banner.style().unpolish(self.focus_banner)
+                self.focus_banner.style().polish(self.focus_banner)
+                fm = QFontMetrics(self.focus_banner.font())
+                self.focus_banner.setText(
+                    fm.elidedText(target_text, Qt.TextElideMode.ElideRight, 236)
+                )
         elif is_break:
+            self.focus_pulse_dot.set_active(False)
+            self.focus_banner.setToolTip("")
             self.focus_banner.setObjectName("focusBanner")
+            self.focus_banner.style().unpolish(self.focus_banner)
+            self.focus_banner.style().polish(self.focus_banner)
         else:
+            self.focus_pulse_dot.set_active(False)
+            self.focus_banner.setToolTip("")
             self.focus_target_btn.setVisible(True)
             if title:
                 short_title = title[:18] + "…" if len(title) > 19 else title
@@ -1685,18 +2080,19 @@ class MainWindow(QWidget):
                 self.focus_banner.setVisible(False)
                 self.focus_target_btn.setText("自由专注 ▾")
             self.focus_banner.setObjectName("focusBanner")
-
-        self.focus_banner.style().unpolish(self.focus_banner)
-        self.focus_banner.style().polish(self.focus_banner)
+            self.focus_banner.style().unpolish(self.focus_banner)
+            self.focus_banner.style().polish(self.focus_banner)
 
         if phase == Phase.FOCUS:
             self.break_card_widget.setVisible(False)
             self.break_strip_widget.setVisible(False)
             self.focus_banner_widget.setVisible(True)
             self.dial.setVisible(True)
-            self.controls_widget.setVisible(True)
+            self.controls_widget.setVisible(False)
             self._enter_focus_mode()
+            self._sync_focus_overlay_visibility(animate=True)
         elif is_break:
+            self._set_focus_overlay_visible(False, animate=False)
             self.focus_banner_widget.setVisible(False)
             self.encourage_label.setVisible(False)
             self.dial.setVisible(False)
@@ -1712,6 +2108,7 @@ class MainWindow(QWidget):
                 self._enter_break_mini_mode()
         else:
             was_mini = self._is_mini_mode()
+            self._set_focus_overlay_visible(False, animate=False)
             self.break_card_widget.setVisible(False)
             self.break_strip_widget.setVisible(False)
             self.focus_banner_widget.setVisible(True)
@@ -1829,6 +2226,23 @@ class MainWindow(QWidget):
         if was_visible:
             self.show()
 
+    def _sync_window_bg_palette(self) -> None:
+        bg = QColor(get_theme(self._settings.theme)["window_bg"])
+        pal = self.palette()
+        pal.setColor(QPalette.ColorRole.Window, bg)
+        self.setPalette(pal)
+
+    def paintEvent(self, event) -> None:
+        if not self._is_mini_mode() and not self.testAttribute(
+            Qt.WidgetAttribute.WA_TranslucentBackground
+        ):
+            painter = QPainter(self)
+            painter.fillRect(
+                self.rect(), QColor(get_theme(self._settings.theme)["window_bg"])
+            )
+            painter.end()
+        super().paintEvent(event)
+
     def _apply_focus_window_chrome(self, frameless: bool, on_top: bool) -> None:
         cur_frameless = bool(self.windowFlags() & Qt.WindowType.FramelessWindowHint)
         cur_on_top = bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
@@ -1842,14 +2256,31 @@ class MainWindow(QWidget):
         was_visible = self.isVisible()
         if was_visible:
             self.hide()
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, frameless)
-        self.setWindowFlag(Qt.WindowType.FramelessWindowHint, frameless)
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on_top)
-        self.setObjectName("transparentContainer" if frameless else "")
+        if frameless:
+            self.setAutoFillBackground(False)
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on_top)
+            self.setObjectName("transparentContainer")
+        else:
+            if cur_translucent:
+                self.destroy(True, False)
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+            self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, False)
+            self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            self.setAutoFillBackground(True)
+            self._sync_window_bg_palette()
+            self.setWindowFlag(Qt.WindowType.FramelessWindowHint, False)
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on_top)
+            if cur_translucent:
+                self.create()
+            self.setObjectName("")
         self.style().unpolish(self)
         self.style().polish(self)
         if was_visible:
             self.show()
+            if not frameless:
+                self.update()
 
     def _position_hover_toolbar(self) -> None:
         if not hasattr(self, "_hover_toolbar"):
@@ -1858,6 +2289,63 @@ class MainWindow(QWidget):
         x = max(8, self._left_card.width() - self._hover_toolbar.width() - 12)
         self._hover_toolbar.move(x, 12)
         self._hover_toolbar.raise_()
+
+    def _position_focus_controls_overlay(self) -> None:
+        if not hasattr(self, "_focus_controls_overlay"):
+            return
+        self._focus_controls_overlay.adjustSize()
+        w = self._focus_controls_overlay.width()
+        h = self._focus_controls_overlay.height()
+        x = max(8, int((self._left_card.width() - w) / 2))
+        y = max(8, self._left_card.height() - h - 14)
+        self._focus_controls_overlay.move(x, y)
+        self._focus_controls_overlay.raise_()
+
+    def _on_focus_overlay_anim_finished(self) -> None:
+        if (
+            not self._focus_overlay_target_visible
+            and hasattr(self, "_focus_controls_overlay")
+        ):
+            self._focus_controls_overlay.hide()
+
+    def _set_focus_overlay_visible(self, show: bool, animate: bool = True) -> None:
+        if not hasattr(self, "_focus_controls_overlay"):
+            return
+        target = bool(show)
+        self._focus_overlay_target_visible = target
+        self._focus_overlay_anim.stop()
+        if target:
+            self._position_focus_controls_overlay()
+            self._focus_controls_overlay.show()
+            self._focus_controls_overlay.raise_()
+            if not animate:
+                self._focus_overlay_opacity.setOpacity(1.0)
+                return
+            cur = float(self._focus_overlay_opacity.opacity())
+            self._focus_overlay_anim.setStartValue(cur)
+            self._focus_overlay_anim.setEndValue(1.0)
+            self._focus_overlay_anim.start()
+        else:
+            if not animate or not self._focus_controls_overlay.isVisible():
+                self._focus_overlay_opacity.setOpacity(0.0)
+                self._focus_controls_overlay.hide()
+                return
+            cur = float(self._focus_overlay_opacity.opacity())
+            if cur <= 0.01:
+                self._focus_overlay_opacity.setOpacity(0.0)
+                self._focus_controls_overlay.hide()
+                return
+            self._focus_overlay_anim.setStartValue(cur)
+            self._focus_overlay_anim.setEndValue(0.0)
+            self._focus_overlay_anim.start()
+
+    def _sync_focus_overlay_visibility(self, animate: bool = True) -> None:
+        should_show = (
+            self._mini_mode == "focus"
+            and not self._in_capsule_mode
+            and (self._engine.paused or self._focus_hovered)
+        )
+        self._set_focus_overlay_visible(should_show, animate=animate)
 
     def _is_mini_mode(self) -> bool:
         return self._mini_mode != "none"
@@ -2004,9 +2492,12 @@ class MainWindow(QWidget):
         self.top_menu_btn.setIcon(build_gear_icon(t["muted"], size=16))
 
     def refresh_theme_icons(self) -> None:
+        self._sync_window_bg_palette()
         self._refresh_top_menu_icon()
         self.collapse_task_btn.update()
         self.dial.update()
+        self._refresh_todo_list()
+        self.update()
 
     def sync_from_settings(self) -> None:
         self._sync_branding()
@@ -2057,8 +2548,25 @@ class MainWindow(QWidget):
             default_y = avail.top() + 32
             self.move(default_x, default_y)
 
+    def _center_on_screen(self) -> None:
+        screen = QApplication.screenAt(self.frameGeometry().center())
+        if screen is None:
+            screen = QApplication.screenAt(QCursor.pos())
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        x = avail.left() + max(0, (avail.width() - self.width()) // 2)
+        y = avail.top() + max(0, (avail.height() - self.height()) // 2)
+        self.move(x, y)
+
     def _persist_focus_window_pos(self) -> None:
-        if self._is_mini_mode() and not self._in_capsule_mode and self.isVisible():
+        if (
+            self._mini_mode == "focus"
+            and not self._in_capsule_mode
+            and self.isVisible()
+        ):
             self._settings.set("focus_window_pos", [self.x(), self.y()])
 
     def _on_capsule_position_changed(self, x: int, y: int) -> None:
@@ -2082,7 +2590,9 @@ class MainWindow(QWidget):
             return
         self._pos_save_timer.stop()
         self._in_capsule_mode = True
+        self._focus_hovered = False
         self._hover_toolbar.hide()
+        self._set_focus_overlay_visible(False, animate=False)
         self.hide()
         self._capsule.set_always_on_top(self._current_mini_pinned())
         self._capsule.move_safely(self._settings.capsule_window_pos)
@@ -2125,6 +2635,8 @@ class MainWindow(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self.sync_time_context()
+        if not self._is_mini_mode():
+            self.update()
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
@@ -2139,22 +2651,33 @@ class MainWindow(QWidget):
 
     def enterEvent(self, event) -> None:
         if self._is_mini_mode() and not self._in_capsule_mode:
+            self._focus_hovered = True
             self._position_hover_toolbar()
             self._hover_toolbar.show()
+            if self._mini_mode == "focus":
+                self._sync_focus_overlay_visibility(animate=True)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
+        self._focus_hovered = False
         if hasattr(self, "_hover_toolbar"):
             self._hover_toolbar.hide()
+        if self._mini_mode == "focus":
+            self._sync_focus_overlay_visibility(animate=True)
         super().leaveEvent(event)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self._position_hover_toolbar()
+        self._position_focus_controls_overlay()
 
     def moveEvent(self, event: QMoveEvent) -> None:
         super().moveEvent(event)
-        if self._is_mini_mode() and not self._in_capsule_mode and self.isVisible():
+        if (
+            self._mini_mode == "focus"
+            and not self._in_capsule_mode
+            and self.isVisible()
+        ):
             self._pos_save_timer.start()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -2188,7 +2711,7 @@ class MainWindow(QWidget):
             and self._focus_drag_offset is not None
         ):
             self._focus_drag_offset = None
-            if self._is_mini_mode() and not self._in_capsule_mode:
+            if self._mini_mode == "focus" and not self._in_capsule_mode:
                 self._pos_save_timer.start()
             event.accept()
             return
@@ -2253,6 +2776,7 @@ class MainWindow(QWidget):
         self._snapshot_normal_window_if_needed()
         self._mini_mode = "focus"
         self._in_focus_mode = True
+        self._focus_hovered = False
         self._focus_drag_offset = None
 
         self.top_bar_widget.setVisible(False)
@@ -2261,10 +2785,11 @@ class MainWindow(QWidget):
         self.quote_label.setVisible(False)
         self.expand_task_bar.setVisible(False)
         self.chat_panel.setVisible(False)
+        self.dial.setMinimumSize(220, 220)
 
         self._root_layout.setContentsMargins(0, 0, 0, 0)
-        self.setMinimumSize(300, 348)
-        self.resize(326, 376)
+        self.setMinimumSize(300, 316)
+        self.resize(326, 340)
 
         self._saved_focus_top = bool(self._settings.focus_always_on_top)
         self._pin_hover_btn.blockSignals(True)
@@ -2277,15 +2802,18 @@ class MainWindow(QWidget):
             self._move_safely_to(None)
         self._position_hover_toolbar()
         self._hover_toolbar.hide()
+        self._position_focus_controls_overlay()
+        self._set_focus_overlay_visible(self._engine.paused, animate=False)
 
     def _enter_break_mini_mode(self) -> None:
         if self._mini_mode == "break":
             return
-        prev_mode = self._mini_mode
         self._snapshot_normal_window_if_needed()
         self._mini_mode = "break"
         self._in_focus_mode = False
+        self._focus_hovered = False
         self._focus_drag_offset = None
+        self._set_focus_overlay_visible(False, animate=False)
         self._encourage_timer.stop()
         self._hide_encouragement()
 
@@ -2302,17 +2830,17 @@ class MainWindow(QWidget):
         self.chat_panel.setVisible(False)
 
         self._root_layout.setContentsMargins(0, 0, 0, 0)
-        self.setMinimumSize(276, 196)
-        self.resize(300, 214)
+        self.setMinimumSize(316, 216)
+        self.resize(340, 236)
 
         self._pin_hover_btn.blockSignals(True)
         self._pin_hover_btn.setChecked(self._break_temp_top)
         self._pin_hover_btn.blockSignals(False)
         self._apply_focus_window_chrome(frameless=True, on_top=self._break_temp_top)
-        if prev_mode == "none":
-            self._move_safely_to(self._settings.focus_window_pos)
-        else:
-            self._move_safely_to(None)
+        self._center_on_screen()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
         self._position_hover_toolbar()
         self._hover_toolbar.hide()
 
@@ -2327,8 +2855,11 @@ class MainWindow(QWidget):
             self._capsule.hide()
 
         self._mini_mode = "none"
+        self._last_phase = Phase.IDLE
         self._in_focus_mode = False
+        self._focus_hovered = False
         self._hover_toolbar.hide()
+        self._set_focus_overlay_visible(False, animate=False)
         self._encourage_timer.stop()
         self._hide_encouragement()
 
@@ -2346,7 +2877,7 @@ class MainWindow(QWidget):
         else:
             if self._saved_normal_geometry is not None:
                 self.setGeometry(self._saved_normal_geometry)
-            if was_in_capsule:
+            if was_in_capsule or self.isMinimized():
                 self.showNormal()
 
         if sidebar_vis and self._saved_splitter_sizes and len(self._saved_splitter_sizes) == 2:
@@ -2397,9 +2928,26 @@ class MainWindow(QWidget):
                 self._bound_task_id = None
 
         is_focus_phase = self._engine.phase == Phase.FOCUS
-        groups = group_tasks_by_project(
-            visible_tasks, filter_project_id=self._filter_project_id
+        sort_mode = str(
+            getattr(self._settings, "todo_sort_mode", "project") or "project"
         )
+        groups = organize_todo_pool(
+            visible_tasks,
+            sort_mode=sort_mode,
+            filter_project_id=self._filter_project_id,
+        )
+        max_focus_mins = max(
+            (
+                int(t.get("actual_focus_minutes") or 0)
+                for grp in groups
+                for t, _ in grp["items"]
+            ),
+            default=0,
+        )
+        show_project_dot = (
+            sort_mode != "project" and self._filter_project_id is None
+        )
+        cur_theme = str(getattr(self._settings, "theme", "sakura_mist") or "sakura_mist")
 
         self.todo_list.clear()
         total_items = sum(len(g["items"]) for g in groups)
@@ -2419,6 +2967,12 @@ class MainWindow(QWidget):
             if header_text:
                 header_item = QListWidgetItem()
                 header_item.setFlags(Qt.ItemFlag.NoItemFlags)
+                header_row = QWidget()
+                header_row.setObjectName("transparentContainer")
+                hr_layout = QHBoxLayout(header_row)
+                hr_layout.setContentsMargins(0, 0, 4, 0)
+                hr_layout.setSpacing(6)
+
                 header_lbl = QLabel()
                 header_lbl.setObjectName("groupHeaderLabel")
                 header_lbl.setTextFormat(Qt.TextFormat.RichText)
@@ -2430,9 +2984,24 @@ class MainWindow(QWidget):
                     )
                 else:
                     header_lbl.setText(escaped_h)
+                hr_layout.addWidget(header_lbl)
+                hr_layout.addStretch()
+
+                countdown = format_deadline_countdown(grp.get("project_target_date"))
+                if countdown is not None:
+                    cd_text, is_urgent = countdown
+                    cd_lbl = QLabel(cd_text)
+                    cd_lbl.setObjectName(
+                        "groupDeadlineUrgent" if is_urgent else "groupDeadlineLabel"
+                    )
+                    cd_lbl.setToolTip(
+                        f"项目目标日期：{grp.get('project_target_date')}"
+                    )
+                    hr_layout.addWidget(cd_lbl)
+
                 header_item.setSizeHint(QSize(0, 26))
                 self.todo_list.addItem(header_item)
-                self.todo_list.setItemWidget(header_item, header_lbl)
+                self.todo_list.setItemWidget(header_item, header_row)
 
             for task, is_child in grp["items"]:
                 tid = int(task["id"])
@@ -2449,6 +3018,13 @@ class MainWindow(QWidget):
                     )
                 ) and task["status"] != "done"
 
+                actual_mins = int(task.get("actual_focus_minutes") or 0)
+                ratio = (
+                    actual_mins / max_focus_mins
+                    if (max_focus_mins > 0 and actual_mins > 0)
+                    else 0.0
+                )
+
                 item = QListWidgetItem()
                 item.setData(Qt.ItemDataRole.UserRole, tid)
                 row_widget = _TodoRowWidget(
@@ -2457,13 +3033,57 @@ class MainWindow(QWidget):
                     is_selected=is_selected,
                     is_focusing=is_focusing,
                     is_dimmed=is_dimmed,
+                    focus_ratio=ratio,
+                    show_project_dot=show_project_dot,
+                    theme_key=cur_theme,
                 )
                 row_widget.toggled.connect(self._on_todo_row_toggled)
                 row_widget.delete_clicked.connect(self._on_soft_delete_task)
                 row_widget.project_clicked.connect(self._on_row_project_clicked)
+                row_widget.priority_clicked.connect(self._on_row_priority_clicked)
+                row_widget.double_clicked.connect(self._on_todo_row_double_clicked)
                 item.setSizeHint(QSize(0, max(42, row_widget.sizeHint().height())))
                 self.todo_list.addItem(item)
                 self.todo_list.setItemWidget(item, row_widget)
+
+    def _on_row_priority_clicked(self, task_id: int, anchor_btn: QPushButton) -> None:
+        task = self._tasks.get_task(task_id, include_deleted=False)
+        if task is None or task["status"] == "done":
+            return
+        row_widget = anchor_btn.parent()
+        if hasattr(row_widget, "set_menu_open"):
+            row_widget.set_menu_open(True)
+        try:
+            menu = self._build_priority_menu(task, parent_menu=self)
+            menu.exec(anchor_btn.mapToGlobal(anchor_btn.rect().bottomLeft()))
+        finally:
+            if hasattr(row_widget, "set_menu_open"):
+                try:
+                    row_widget.set_menu_open(False)
+                except RuntimeError:
+                    pass
+
+    def _build_priority_menu(
+        self, task: Dict[str, Any], parent_menu: QWidget, title: Optional[str] = None
+    ) -> QMenu:
+        menu = QMenu(title, parent_menu) if title else QMenu(parent_menu)
+        task_id = int(task["id"])
+        cur_prio = int(task.get("priority", 2))
+        for label, prio in (("高优 (!)", 1), ("中优", 2), ("低优", 3)):
+            act = QAction(label, menu)
+            act.setCheckable(True)
+            act.setChecked(cur_prio == prio)
+            act.triggered.connect(
+                lambda checked=False, tid=task_id, p=prio: self._set_task_priority(
+                    tid, p
+                )
+            )
+            menu.addAction(act)
+        return menu
+
+    def _set_task_priority(self, task_id: int, priority: int) -> None:
+        self._tasks.update_task(task_id, priority=int(priority))
+        QTimer.singleShot(0, self.refresh_all)
 
     def _on_row_project_clicked(self, task_id: int, anchor_btn: QPushButton) -> None:
         task = self._tasks.get_task(task_id, include_deleted=False)
@@ -2477,7 +3097,10 @@ class MainWindow(QWidget):
             menu.exec(anchor_btn.mapToGlobal(anchor_btn.rect().bottomLeft()))
         finally:
             if hasattr(row_widget, "set_menu_open"):
-                row_widget.set_menu_open(False)
+                try:
+                    row_widget.set_menu_open(False)
+                except RuntimeError:
+                    pass
 
     def _build_assign_project_menu(
         self, task: Dict[str, Any], parent_menu: QWidget, title: Optional[str] = None
@@ -2512,7 +3135,9 @@ class MainWindow(QWidget):
         menu.addSeparator()
         act_new = QAction("+ 新建项目并归入…", menu)
         act_new.triggered.connect(
-            lambda checked=False, tid=task_id: self._create_project_and_assign(tid)
+            lambda checked=False, tid=task_id: QTimer.singleShot(
+                0, lambda t=tid: self._create_project_and_assign(t)
+            )
         )
         menu.addAction(act_new)
         return menu
@@ -2524,8 +3149,14 @@ class MainWindow(QWidget):
     def _create_project_and_assign(self, task_id: int) -> None:
         dlg = ProjectDialog(parent=self)
         if dlg.exec():
-            data = dlg.result_data()
-            created = self._projects.create_project(**data)
+            data = dlg.result_payload()
+            created = self._projects.create_project(
+                name=data["name"],
+                color=data["color"],
+                target_date=data["target_date"],
+                notes=data["notes"],
+                links=data["links"],
+            )
             self._tasks.update_task(task_id, project_id=int(created["id"]))
             QTimer.singleShot(0, self.refresh_all)
 
@@ -2641,7 +3272,11 @@ class MainWindow(QWidget):
             f"请调用 get_project_overview 查看项目「{proj['name']}」（project_id={project_id}）"
             "的真实进度与累计耗时，帮我提炼一份可直接粘贴进腾讯文档/印象笔记的精简进展汇报（亮点、卡点、下步）。"
         )
-        self.send_user_message(prompt, self.chat_panel.reasoner_check.isChecked())
+        self.send_user_message(
+            prompt,
+            self.chat_panel.reasoner_check.isChecked(),
+            display_text=f"项目周报 · {proj['name']}",
+        )
 
     def _refresh_history_list(self) -> None:
         days = self.history_range_combo.currentData()
@@ -2724,6 +3359,8 @@ class MainWindow(QWidget):
             self._sync_capsule_display()
 
     def _on_phase_changed(self, phase: Phase) -> None:
+        prev_phase = self._last_phase
+        self._last_phase = phase
         self.dial.set_phase(phase.value)
         if phase == Phase.IDLE:
             self._break_expanded = False
@@ -2733,7 +3370,7 @@ class MainWindow(QWidget):
             self.dial.set_progress(0.0)
         elif phase in (Phase.SHORT_BREAK, Phase.LONG_BREAK):
             self._break_expanded = False
-            self._break_temp_top = False
+            self._break_temp_top = True
             self.break_tip_label.setText(
                 _REST_TIPS[self._rest_tip_index % len(_REST_TIPS)]
             )
@@ -2747,6 +3384,11 @@ class MainWindow(QWidget):
             self.dial.set_time_text(f"{minutes:02d}:{seconds:02d}")
             self.dial.set_progress(0.0)
         self._sync_focus_controls()
+        if phase == Phase.IDLE and prev_phase in (
+            Phase.SHORT_BREAK,
+            Phase.LONG_BREAK,
+        ):
+            self._show_encouragement("休息结束，准备开始下一轮 ✨", duration_ms=6000)
         QTimer.singleShot(0, self.refresh_all)
 
     def _on_pause_changed(self, _paused: bool) -> None:
@@ -2806,6 +3448,43 @@ class MainWindow(QWidget):
             ):
                 self._engine.toggle_pause()
 
+    def _on_idle_return_detected(self, idle_seconds: int) -> None:
+        if self._engine.phase != Phase.FOCUS:
+            return
+        if self._in_capsule_mode:
+            self._exit_capsule_mode()
+        dlg = IdleConfirmDialog(
+            idle_seconds=idle_seconds, is_finish=False, parent=self
+        )
+        dlg.exec()
+        if dlg.choice() == "rewind":
+            self._engine.resolve_idle_rewind(idle_seconds)
+            mins = max(1, int(round(idle_seconds / 60.0)))
+            self._show_encouragement(f"已回退 {mins} 分钟，继续稳稳推进 ✨")
+        else:
+            self._engine.resolve_idle_keep_focus()
+        self._sync_focus_controls()
+
+    def _on_idle_finish_pending(self, idle_seconds: int) -> None:
+        if self._engine.phase != Phase.FOCUS:
+            return
+        if self._in_capsule_mode:
+            self._exit_capsule_mode()
+        dlg = IdleConfirmDialog(
+            idle_seconds=idle_seconds, is_finish=True, parent=self
+        )
+        dlg.exec()
+        choice = dlg.choice()
+        if choice == "complete":
+            self._engine.resolve_idle_complete_finish()
+        elif choice == "abort":
+            self._engine.resolve_idle_abort_finish()
+        else:
+            self._engine.resolve_idle_rewind(idle_seconds)
+            mins = max(1, int(round(idle_seconds / 60.0)))
+            self._show_encouragement(f"已回退 {mins} 分钟，继续完成这一轮 ✨")
+        self.refresh_all()
+
     # ------------------------------------------------------------------
     # Task Actions
     # ------------------------------------------------------------------
@@ -2842,6 +3521,26 @@ class MainWindow(QWidget):
             self._show_encouragement(msg, duration_ms=3500)
         QTimer.singleShot(0, self.refresh_all)
 
+    def _sync_todo_row_selection_styles(self) -> None:
+        is_focus_phase = self._engine.phase == Phase.FOCUS
+        for i in range(self.todo_list.count()):
+            item = self.todo_list.item(i)
+            row_widget = self.todo_list.itemWidget(item)
+            if not isinstance(row_widget, _TodoRowWidget):
+                continue
+            tid = row_widget.task_id
+            is_selected = self._bound_task_id == tid and not row_widget._is_done
+            is_focusing = is_focus_phase and self._engine.current_task_id == tid
+            is_dimmed = (
+                (is_focus_phase and not is_focusing)
+                or (
+                    not is_focus_phase
+                    and self._bound_task_id is not None
+                    and not is_selected
+                )
+            ) and not row_widget._is_done
+            row_widget.set_visual_state(is_selected=is_selected, is_dimmed=is_dimmed)
+
     def _on_todo_item_clicked(self, item: Optional[QListWidgetItem]) -> None:
         if item is None or self._engine.phase == Phase.FOCUS:
             return
@@ -2854,7 +3553,29 @@ class MainWindow(QWidget):
             return
         self._bound_task_id = None if self._bound_task_id == task_id else task_id
         self._sync_focus_controls()
-        QTimer.singleShot(0, self._refresh_todo_list)
+        self._sync_todo_row_selection_styles()
+
+    def _on_todo_item_double_clicked(self, item: Optional[QListWidgetItem]) -> None:
+        if item is None:
+            return
+        raw_id = item.data(Qt.ItemDataRole.UserRole)
+        if raw_id is None:
+            return
+        self._on_todo_row_double_clicked(int(raw_id))
+
+    def _on_todo_row_double_clicked(self, task_id: int) -> None:
+        if self._engine.phase == Phase.FOCUS:
+            return
+        task = self._tasks.get_task(task_id, include_deleted=False)
+        if task is None or task["status"] == "done":
+            return
+        self._bound_task_id = int(task_id)
+        if self._engine.phase == Phase.IDLE:
+            self._drawer_auto_collapse_timer.stop()
+            self._on_start()
+        else:
+            self._sync_focus_controls()
+            self._sync_todo_row_selection_styles()
 
     def _on_task_context_menu(self, pos) -> None:
         item = self.todo_list.itemAt(pos)
@@ -2880,6 +3601,11 @@ class MainWindow(QWidget):
             menu.addAction(act_bind)
 
         if task["status"] != "done":
+            prio_submenu = self._build_priority_menu(
+                task, parent_menu=menu, title="优先级"
+            )
+            menu.addMenu(prio_submenu)
+
             proj_submenu = self._build_assign_project_menu(
                 task, parent_menu=menu, title="归入项目"
             )
@@ -3044,10 +3770,13 @@ class MainWindow(QWidget):
     # ------------------------------------------------------------------
     # Agent & Proactive Monitor Wiring
     # ------------------------------------------------------------------
-    def send_user_message(self, text: str, use_reasoner: bool) -> None:
+    def send_user_message(
+        self, text: str, use_reasoner: bool, display_text: Optional[str] = None
+    ) -> None:
         if not self._ensure_api_key_ready():
             return
-        self.chat_panel.add_user_message(text)
+        shown = (display_text or text).strip() or text
+        self.chat_panel.add_user_message(shown)
         self._dispatch_agent_task(
             prompt=text, use_reasoner=use_reasoner, alert_title=None
         )
@@ -3162,7 +3891,7 @@ class MainWindow(QWidget):
             if self._engine.phase != Phase.IDLE:
                 bubble.add_receipt("⚠ 当前已有计时在进行中，请先结束当前阶段")
                 return
-            minutes = max(5, min(45, int(action.get("minutes") or 15)))
+            minutes = max(5, min(60, int(action.get("minutes") or 15)))
             task_id = self._bound_task_id
             raw_tid = action.get("task_id")
             if raw_tid is not None:
@@ -3226,7 +3955,7 @@ class MainWindow(QWidget):
                     for s in subtasks
                 ]
             created_ids = [int(c["id"]) for c in created]
-            minutes = max(5, min(45, int(action.get("minutes") or 15)))
+            minutes = max(5, min(60, int(action.get("minutes") or 15)))
             start_first = bool(action.get("start_first", True))
             if start_first and created_ids and self._engine.phase == Phase.IDLE:
                 self._bound_task_id = created_ids[0]
@@ -3245,4 +3974,9 @@ class MainWindow(QWidget):
             prompt = str(action.get("prompt") or "").strip()
             if prompt:
                 bubble.mark_actions_done()
-                self.send_user_message(prompt, self.chat_panel.reasoner_check.isChecked())
+                label = str(action.get("label") or "").strip() or prompt
+                self.send_user_message(
+                    prompt,
+                    self.chat_panel.reasoner_check.isChecked(),
+                    display_text=label,
+                )

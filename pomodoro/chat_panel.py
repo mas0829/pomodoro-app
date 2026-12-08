@@ -2,9 +2,11 @@ from __future__ import annotations
 
 """Collapsible AI assistant chat panel with streaming bubbles & thinking box."""
 
+import re
 from typing import Any, Dict, List, Optional
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QFontMetrics
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -13,6 +15,7 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -25,9 +28,18 @@ from .agent.actions import (
 from .gift_profile import RECIPIENT_NAME, format_assistant_title
 
 QUICK_PROMPTS = [
-    ("今日重点", "请帮我梳理今天的事项重点，排一个最顺手的推进顺序。"),
-    ("本周复盘", "请分析我近 7 天的番茄钟数据，看看主要卡点和打断原因是什么？"),
-    ("拆拖延项", "看看我有哪些反复顺延的任务，挑最卡壳的帮我拆成 15 分钟的小步骤。"),
+    (
+        "今日重点",
+        "结合我今日待办优先级、截止日与已投入时长，梳理今天最顺手的推进主线（先攻坚哪件、哪件可放一放），正文直呼任务名称不要说编号，并给 1 个直接开钟的主按钮。",
+    ),
+    (
+        "效果诊断",
+        "分析我近 7 天番茄钟完成率、专注时段与主要打断原因，用 1 句量化效果 + 最多 2 条核心发现总结，并给出 1 个最值得立刻执行的改进主动作。",
+    ),
+    (
+        "拆一步",
+        "查看我当前最卡壳或顺延较多的未完成待办，挑最值得推进的 1 件拆成 2～3 个 15 分钟小步，并给出 1 个一键拆解并开钟的主按钮。",
+    ),
 ]
 
 
@@ -40,6 +52,7 @@ class _AssistantBubble(QFrame):
         super().__init__(parent)
         self.setObjectName("alertBubble" if alert_title else "aiBubble")
         self._raw_text = ""
+        self._clean_text = ""
         self._thinking_text = ""
         self._thinking_visible = False
         self._action_buttons: List[QPushButton] = []
@@ -135,8 +148,19 @@ class _AssistantBubble(QFrame):
     def finalize(self) -> None:
         self._tool_pill.setVisible(False)
         clean_text, actions = parse_reply_and_actions(self._raw_text)
-        self._body_label.setText(render_bubble_html(clean_text or "已完成。"))
+        self._clean_text = clean_text or "已完成。"
+        self._body_label.setText(render_bubble_html(self._clean_text))
         self._render_actions(actions)
+
+    def summary_snippet(self, max_len: int = 22) -> str:
+        source = self._clean_text or strip_streaming_actions(self._raw_text)
+        plain = re.sub(r"[`*#_>•\-]+", " ", source or "")
+        plain = re.sub(r"\s+", " ", plain).strip()
+        if not plain:
+            return "…"
+        if len(plain) > max_len:
+            return plain[:max_len].rstrip() + "…"
+        return plain
 
     def _render_actions(self, actions: List[Dict[str, Any]]) -> None:
         while self._actions_layout.count():
@@ -150,15 +174,15 @@ class _AssistantBubble(QFrame):
             self._actions_container.setVisible(False)
             return
 
-        hdr = QLabel("建议下一步")
-        hdr.setObjectName("actionHeader")
-        self._actions_layout.addWidget(hdr)
-
-        for idx, action in enumerate(actions):
+        for idx, action in enumerate(actions[:2]):
             btn = QPushButton(str(action.get("label") or "执行"))
-            btn.setObjectName(
-                "actionPrimaryBtn" if idx == 0 else "actionSecondaryBtn"
-            )
+            if idx == 0:
+                btn.setObjectName("actionPrimaryBtn")
+            else:
+                btn.setObjectName("actionLinkBtn")
+                btn.setFlat(True)
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(
                 lambda checked=False, a=dict(action): self.action_clicked.emit(a, self)
@@ -178,7 +202,7 @@ class _AssistantBubble(QFrame):
 class ChatPanel(QWidget):
     """Right-hand DeepSeek AI assistant dock."""
 
-    send_requested = pyqtSignal(str, bool)
+    send_requested = pyqtSignal(str, bool, str)
     clear_requested = pyqtSignal()
     action_requested = pyqtSignal(dict, object)
 
@@ -188,6 +212,9 @@ class ChatPanel(QWidget):
         super().__init__(parent)
         self._current_ai_bubble: Optional[_AssistantBubble] = None
         self._busy = False
+        self._welcome_hint: Optional[QLabel] = None
+        self._turns: List[Dict[str, Any]] = []
+        self._active_turn: Optional[Dict[str, Any]] = None
         self._initial_title = (
             assistant_title
             if assistant_title is not None
@@ -230,6 +257,15 @@ class ChatPanel(QWidget):
         header.addWidget(self.clear_btn)
         layout.addLayout(header)
 
+        self._effect_bar = QLabel("近7天 0 番茄 · 开启一轮专注看看节奏吧")
+        self._effect_bar.setObjectName("chatEffectBar")
+        self._effect_bar.setWordWrap(False)
+        self._effect_bar.setMinimumWidth(0)
+        self._effect_bar.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
+        layout.addWidget(self._effect_bar)
+
         # Scrollable chat log
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
@@ -259,8 +295,9 @@ class ChatPanel(QWidget):
         for label, prompt in QUICK_PROMPTS:
             btn = QPushButton(label)
             btn.setObjectName("chipButton")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(
-                lambda checked=False, p=prompt: self._emit_prompt(p)
+                lambda checked=False, p=prompt, lbl=label: self._emit_prompt(p, lbl)
             )
             chips_row.addWidget(btn)
             self._chip_buttons.append(btn)
@@ -286,6 +323,86 @@ class ChatPanel(QWidget):
 
         outer.addWidget(card)
 
+    def update_effect_summary(self, text: str, tooltip: str = "") -> None:
+        self._effect_bar.setText(text)
+        self._effect_bar.setToolTip(tooltip)
+
+    def _hide_welcome_hint(self) -> None:
+        if self._welcome_hint is not None:
+            self._welcome_hint.setVisible(False)
+
+    def _collapse_active_turn(self) -> None:
+        turn = self._active_turn
+        if turn is None:
+            return
+        self._active_turn = None
+        user_row = turn.get("user_row")
+        ai_bubble = turn.get("ai_bubble")
+        if user_row is None and ai_bubble is None:
+            return
+
+        raw_user = str(turn.get("user_label") or "对话").strip()
+        short_user = raw_user[:8] + "…" if len(raw_user) > 8 else raw_user
+        snippet = ai_bubble.summary_snippet(16) if ai_bubble is not None else ""
+        label_prefix = f"{short_user} · {snippet}" if snippet else short_user
+
+        summary_btn = QPushButton()
+        summary_btn.setObjectName("chatHistoryToggleBtn")
+        summary_btn.setFlat(True)
+        summary_btn.setMinimumWidth(0)
+        summary_btn.setFixedHeight(26)
+        summary_btn.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
+        summary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        summary_btn.setToolTip(f"{raw_user}\n{snippet}" if snippet else raw_user)
+        max_px = max(200, self._scroll.viewport().width() - 24)
+        fm = QFontMetrics(summary_btn.font())
+        summary_btn.setText(
+            fm.elidedText(f"▸ {label_prefix}", Qt.TextElideMode.ElideRight, max_px)
+        )
+
+        anchor = user_row if user_row is not None else ai_bubble
+        idx = self._feed_layout.indexOf(anchor)
+        if idx < 0:
+            idx = max(0, self._feed_layout.count() - 1)
+        self._feed_layout.insertWidget(idx, summary_btn)
+
+        if user_row is not None:
+            user_row.setVisible(False)
+        if ai_bubble is not None:
+            ai_bubble.setVisible(False)
+
+        turn["summary_btn"] = summary_btn
+        turn["summary_label"] = label_prefix
+        turn["expanded"] = False
+        summary_btn.clicked.connect(
+            lambda checked=False, t=turn: self._toggle_collapsed_turn(t)
+        )
+        self._turns.append(turn)
+
+    def _toggle_collapsed_turn(self, turn: Dict[str, Any]) -> None:
+        expanded = not bool(turn.get("expanded"))
+        turn["expanded"] = expanded
+        btn = turn.get("summary_btn")
+        prefix = str(turn.get("summary_label") or "历史记录")
+        if btn is not None:
+            max_px = max(200, self._scroll.viewport().width() - 24)
+            fm = QFontMetrics(btn.font())
+            btn.setText(
+                fm.elidedText(
+                    f"{'▾' if expanded else '▸'} {prefix}",
+                    Qt.TextElideMode.ElideRight,
+                    max_px,
+                )
+            )
+        user_row = turn.get("user_row")
+        if user_row is not None:
+            user_row.setVisible(expanded)
+        ai_bubble = turn.get("ai_bubble")
+        if ai_bubble is not None:
+            ai_bubble.setVisible(expanded)
+
     def _scroll_to_bottom(self) -> None:
         QTimer.singleShot(
             20,
@@ -298,10 +415,14 @@ class ChatPanel(QWidget):
         lbl = QLabel(text)
         lbl.setObjectName("chatHint")
         lbl.setWordWrap(True)
+        self._welcome_hint = lbl
         self._feed_layout.insertWidget(self._feed_layout.count() - 1, lbl)
         self._scroll_to_bottom()
 
     def add_user_message(self, text: str) -> None:
+        self._collapse_active_turn()
+        self._hide_welcome_hint()
+
         row = QWidget()
         row.setObjectName("transparentContainer")
         row_layout = QHBoxLayout(row)
@@ -312,7 +433,7 @@ class ChatPanel(QWidget):
         bubble.setObjectName("userBubble")
         bubble.setMaximumWidth(270)
         b_layout = QVBoxLayout(bubble)
-        b_layout.setContentsMargins(12, 8, 12, 8)
+        b_layout.setContentsMargins(12, 7, 12, 7)
         lbl = QLabel(text)
         lbl.setObjectName("userBubbleText")
         lbl.setWordWrap(True)
@@ -321,12 +442,26 @@ class ChatPanel(QWidget):
 
         row_layout.addWidget(bubble)
         self._feed_layout.insertWidget(self._feed_layout.count() - 1, row)
+        self._active_turn = {
+            "user_label": text,
+            "user_row": row,
+            "ai_bubble": None,
+        }
         self._scroll_to_bottom()
 
     def start_assistant_message(self, alert_title: Optional[str] = None) -> None:
+        self._hide_welcome_hint()
+        if self._active_turn is None or self._active_turn.get("ai_bubble") is not None:
+            self._collapse_active_turn()
+            self._active_turn = {
+                "user_label": alert_title or "主动提醒",
+                "user_row": None,
+                "ai_bubble": None,
+            }
         bubble = _AssistantBubble(alert_title=alert_title)
         bubble.action_clicked.connect(self.action_requested.emit)
         self._current_ai_bubble = bubble
+        self._active_turn["ai_bubble"] = bubble
         self._feed_layout.insertWidget(self._feed_layout.count() - 1, bubble)
         self._scroll_to_bottom()
 
@@ -376,17 +511,19 @@ class ChatPanel(QWidget):
             btn.setEnabled(not busy)
         self.send_btn.setText("思考中…" if busy else "发送")
 
-    def _emit_prompt(self, text: str) -> None:
+    def _emit_prompt(self, text: str, display_label: Optional[str] = None) -> None:
         if self._busy:
             return
-        self.send_requested.emit(text, self.reasoner_check.isChecked())
+        self.send_requested.emit(
+            text, self.reasoner_check.isChecked(), display_label or text
+        )
 
     def _on_send_clicked(self) -> None:
         text = self.input_edit.text().strip()
         if not text or self._busy:
             return
         self.input_edit.clear()
-        self.send_requested.emit(text, self.reasoner_check.isChecked())
+        self.send_requested.emit(text, self.reasoner_check.isChecked(), text)
 
     def _on_clear_clicked(self) -> None:
         if self._busy:
@@ -395,7 +532,11 @@ class ChatPanel(QWidget):
             item = self._feed_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
+                widget.setParent(None)
                 widget.deleteLater()
         self._current_ai_bubble = None
+        self._turns.clear()
+        self._active_turn = None
         self._append_system_hint("已清空本轮对话上下文（长期记忆仍保存在本地数据库中）。")
         self.clear_requested.emit()

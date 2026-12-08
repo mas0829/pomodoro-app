@@ -15,6 +15,7 @@ DEFAULTS: Dict[str, Any] = {
     "long_break_minutes": 15,
     "rounds_per_long_break": 4,
     "sound_enabled": True,
+    "sound_volume": 30,
     "theme": "sakura_mist",
     # LLM (DeepSeek single-engine in v1.0; base_url kept for future compatibility)
     "llm_provider": "deepseek",
@@ -35,22 +36,29 @@ DEFAULTS: Dict[str, Any] = {
     "user_name": RECIPIENT_NAME,
     "sidebar_visible": True,
     "task_panel_visible": False,
+    "todo_sort_mode": "project",
     "welcome_shown": False,
     "focus_always_on_top": True,
+    "idle_check_enabled": True,
+    "idle_threshold_minutes": 3,
     "focus_window_pos": None,
     "capsule_window_pos": None,
     "window_width": 1160,
     "window_height": 740,
 }
 
-# 专注时长可选档位（分钟，最高 45 分钟）
-FOCUS_OPTIONS = [5, 15, 25, 45]
+# 专注时长可选档位（分钟，最高 60 分钟）
+FOCUS_OPTIONS = [5, 15, 25, 45, 60]
 # 短休息时长可选档位（分钟）
 BREAK_OPTIONS = [5, 10, 15]
 # 长休息时长可选档位（分钟）
 LONG_BREAK_OPTIONS = [10, 15, 20, 30]
 # 每几轮触发一次长休息
 LONG_BREAK_ROUNDS_OPTIONS = [2, 3, 4, 5, 6]
+# 离席回归确认阈值（分钟）
+IDLE_THRESHOLD_OPTIONS = [3, 5, 10]
+# 待办列表视角与排序模式
+TODO_SORT_MODES = ("project", "urgency", "time")
 
 SETTINGS_PATH = Path.home() / ".workbuddy" / "pomodoro-settings.json"
 SECRETS_PATH = Path.home() / ".workbuddy" / "pomodoro-secrets.json"
@@ -101,6 +109,15 @@ class Settings:
             except (TypeError, ValueError):
                 val = default_val
             self._data[key] = max(1, min(valid_max, val))
+
+        if self._data.get("todo_sort_mode") not in TODO_SORT_MODES:
+            self._data["todo_sort_mode"] = "project"
+
+        try:
+            vol_val = int(self._data.get("sound_volume", 30))
+        except (TypeError, ValueError):
+            vol_val = 30
+        self._data["sound_volume"] = max(0, min(100, vol_val))
 
     def save(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)

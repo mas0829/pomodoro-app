@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import (
     QColor,
     QIcon,
@@ -48,6 +48,50 @@ def build_gemini_sparkle_icon(size: int = 16) -> QIcon:
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(gradient)
     painter.drawPath(path)
+    painter.end()
+
+    return QIcon(pixmap)
+
+
+def build_calendar_icon(color_hex: str, size: int = 16) -> QIcon:
+    """绘制适配明暗主题的苹果风细线条日历图标。"""
+    dpr = 2
+    px = max(12, int(size))
+    pixmap = QPixmap(px * dpr, px * dpr)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(float(dpr))
+
+    s = float(px)
+    left = s * 0.16
+    right = s * 0.84
+    top = s * 0.24
+    bottom = s * 0.84
+    header_y = s * 0.44
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(
+        QColor(color_hex),
+        1.35,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    painter.drawRoundedRect(
+        QRectF(left, top, right - left, bottom - top), 2.4, 2.4
+    )
+    painter.drawLine(QPointF(left, header_y), QPointF(right, header_y))
+    painter.drawLine(QPointF(s * 0.34, s * 0.14), QPointF(s * 0.34, s * 0.30))
+    painter.drawLine(QPointF(s * 0.66, s * 0.14), QPointF(s * 0.66, s * 0.30))
+
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color_hex))
+    painter.drawEllipse(QPointF(s * 0.37, s * 0.62), 1.0, 1.0)
+    painter.drawEllipse(QPointF(s * 0.50, s * 0.62), 1.0, 1.0)
+    painter.drawEllipse(QPointF(s * 0.63, s * 0.62), 1.0, 1.0)
     painter.end()
 
     return QIcon(pixmap)

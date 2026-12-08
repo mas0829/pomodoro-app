@@ -31,7 +31,7 @@ def _clamp_minutes(raw_val: Any, default: int = 15) -> int:
         val = int(raw_val)
     except (TypeError, ValueError):
         return default
-    return max(5, min(45, val))
+    return max(5, min(60, val))
 
 
 def _optional_int(raw_val: Any) -> Optional[int]:
@@ -210,7 +210,7 @@ def render_bubble_html(markdown_text: str) -> str:
                 for item in payload
             )
             rendered.append(
-                f'<{btype} style="margin: 2px 0 {mb} 18px; padding-left: 0;">{li_html}</{btype}>'
+                f'<{btype} style="margin: 2px 0 {mb} -20px; padding-left: 0;">{li_html}</{btype}>'
             )
 
     return "".join(rendered)
