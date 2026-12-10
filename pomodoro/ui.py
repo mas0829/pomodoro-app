@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 import html
 import math
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import (
     QEasingCurve,
@@ -3400,6 +3400,30 @@ class MainWindow(QWidget):
         if self._engine.start_focus(task_id=self._bound_task_id):
             self._show_encouragement()
             self.refresh_all()
+
+    def get_pending_focus_preview(self) -> Tuple[str, int]:
+        """Return (task_title, focus_minutes) for reminder card subtitle preview."""
+        minutes = int(self._settings.focus_minutes)
+        if self._bound_task_id is not None:
+            task = self._tasks.get_task(self._bound_task_id, include_deleted=False)
+            if task is not None and task.get("status") != "done":
+                title = str(task.get("title") or "").strip()
+                if title:
+                    return title, minutes
+        return "自由专注", minutes
+
+    def start_focus_from_reminder(self) -> bool:
+        """Start focus from a reminder nudge and reveal the focus window if hidden."""
+        if self._engine.phase != Phase.IDLE:
+            return False
+        self._on_start()
+        if self._engine.phase != Phase.FOCUS:
+            return False
+        if not self.isVisible() or self.isMinimized():
+            self.showNormal()
+        self.activateWindow()
+        self.raise_()
+        return True
 
     def _on_dial_clicked(self) -> None:
         if self._engine.phase == Phase.IDLE:

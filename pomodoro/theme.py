@@ -1475,4 +1475,333 @@ def build_qss(key: str) -> str:
         min-height: 1px;
         border: none;
     }}
+    QWidget#focusReminderRoot {{
+        background: transparent;
+        border: none;
+    }}
+    QFrame#focusReminderCard {{
+        background-color: {t['surface']};
+        border: 1px solid {t['border']};
+        border-radius: 16px;
+    }}
+    QLabel#focusReminderTitle {{
+        color: {t['text']};
+        font-size: 14px;
+        font-weight: 500;
+        background: transparent;
+    }}
+    QLabel#focusReminderSubtitle {{
+        color: {t['muted']};
+        font-size: 12px;
+        font-weight: 400;
+        background: transparent;
+    }}
+    QPushButton#focusReminderCloseBtn {{
+        background: transparent;
+        border: none;
+        border-radius: 11px;
+        color: {t['muted']};
+        font-size: 15px;
+        font-weight: 500;
+        padding: 0px;
+    }}
+    QPushButton#focusReminderCloseBtn:hover {{
+        background-color: {t['surface_hover']};
+        color: {t['text']};
+    }}
+    QPushButton#focusReminderPrimaryBtn {{
+        background-color: {t['break_accent']};
+        color: #FFFFFF;
+        border: none;
+        border-radius: 9px;
+        padding: 6px 13px;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+    QPushButton#focusReminderPrimaryBtn:hover {{
+        background-color: {t['leaf_stem']};
+    }}
+    QPushButton#focusReminderSecondaryBtn {{
+        background-color: {t['surface_subtle']};
+        color: {t['text']};
+        border: 1px solid {t['border']};
+        border-radius: 9px;
+        padding: 5px 11px;
+        font-size: 12px;
+        font-weight: 400;
+    }}
+    QPushButton#focusReminderSecondaryBtn:hover {{
+        background-color: {t['surface_hover']};
+    }}
+    QPushButton#focusReminderGhostBtn {{
+        background: transparent;
+        color: {t['muted']};
+        border: none;
+        border-radius: 8px;
+        padding: 5px 6px;
+        font-size: 12px;
+        font-weight: 400;
+    }}
+    QPushButton#focusReminderGhostBtn:hover {{
+        background-color: {t['surface_hover']};
+        color: {t['text']};
+    }}
+    QFrame#reminderTimeChip {{
+        background-color: {t['surface_subtle']};
+        border: 1px solid {t['border']};
+        border-radius: 12px;
+    }}
+    QLabel#reminderTimeChipLabel {{
+        color: {t['text']};
+        font-size: 12px;
+        font-weight: 500;
+        background: transparent;
+    }}
+    QPushButton#reminderTimeChipRemove {{
+        background: transparent;
+        border: none;
+        color: {t['muted']};
+        font-size: 13px;
+        font-weight: 500;
+        padding: 0px 1px;
+    }}
+    QPushButton#reminderTimeChipRemove:hover {{
+        color: {t['text']};
+    }}
+    QPushButton#reminderAddChipBtn {{
+        background-color: {t['surface_subtle']};
+        color: {t['accent']};
+        border: 1px dashed {t['border']};
+        border-radius: 12px;
+        padding: 4px 11px;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+    QPushButton#reminderAddChipBtn:hover {{
+        background-color: {t['surface_hover']};
+        border-color: {t['accent']};
+    }}
+    QPushButton#reminderAddChipBtn:disabled {{
+        color: {t['muted']};
+    }}
+    QDialog#settingsDialog {{
+        background-color: {t['window_bg']};
+    }}
+    QFrame#settingsSidebar {{
+        background-color: {t['surface_subtle']};
+        border-right: 1px solid {t['border']};
+    }}
+    QLabel#settingsSidebarTitle {{
+        color: {t['muted']};
+        font-size: 11px;
+        font-weight: 500;
+        padding: 0px 8px;
+        background: transparent;
+    }}
+    QPushButton#settingsNavBtn {{
+        background: transparent;
+        color: {t['muted']};
+        border: 1px solid transparent;
+        border-radius: 9px;
+        padding: 7px 10px;
+        font-size: 13px;
+        font-weight: 400;
+        text-align: left;
+    }}
+    QPushButton#settingsNavBtn:hover {{
+        background-color: {t['surface_hover']};
+        color: {t['text']};
+    }}
+    QPushButton#settingsNavBtn:checked {{
+        background-color: {t['surface']};
+        border: 1px solid {t['border']};
+        color: {t['text']};
+        font-weight: 500;
+    }}
+    QWidget#settingsContentArea {{
+        background-color: {t['window_bg']};
+    }}
+    QLabel#settingsPageTitle {{
+        color: {t['text']};
+        font-size: 17px;
+        font-weight: 600;
+        background: transparent;
+    }}
+    QLabel#settingsPageSubtitle {{
+        color: {t['muted']};
+        font-size: 12px;
+        font-weight: 400;
+        background: transparent;
+    }}
+    QLabel#settingsSectionLabel {{
+        color: {t['muted']};
+        font-size: 11px;
+        font-weight: 500;
+        padding: 2px 4px 0px 4px;
+        background: transparent;
+    }}
+    QFrame#settingsGroupCard {{
+        background-color: {t['surface']};
+        border: 1px solid {t['border']};
+        border-radius: 13px;
+    }}
+    QLabel#settingsRowTitle {{
+        color: {t['text']};
+        font-size: 13px;
+        font-weight: 500;
+        background: transparent;
+    }}
+    QLabel#settingsRowSubtitle {{
+        color: {t['muted']};
+        font-size: 12px;
+        font-weight: 400;
+        background: transparent;
+    }}
+    QFrame#settingsRowDivider {{
+        background-color: {t['border']};
+        max-height: 1px;
+        min-height: 1px;
+        border: none;
+    }}
+    QFrame#settingsFooter {{
+        background-color: {t['window_bg']};
+        border-top: 1px solid {t['border']};
+    }}
+    QFrame#appleStepper {{
+        background-color: {t['surface_subtle']};
+        border: 1px solid {t['border']};
+        border-radius: 9px;
+    }}
+    QPushButton#appleStepperBtn {{
+        background: transparent;
+        border: none;
+        border-radius: 6px;
+        color: {t['text']};
+        font-size: 14px;
+        font-weight: 500;
+        padding: 0px;
+    }}
+    QPushButton#appleStepperBtn:hover {{
+        background-color: {t['surface_hover']};
+    }}
+    QPushButton#appleStepperBtn:disabled {{
+        color: {t['muted']};
+    }}
+    QLabel#appleStepperValue {{
+        color: {t['text']};
+        font-size: 12px;
+        font-weight: 500;
+        background: transparent;
+    }}
+    QFrame#appleSegTrack {{
+        background-color: {t['segmented_bg']};
+        border: none;
+        border-radius: 9px;
+    }}
+    QPushButton#appleSegBtn {{
+        background: transparent;
+        color: {t['muted']};
+        border: 1px solid transparent;
+        border-radius: 7px;
+        padding: 4px 9px;
+        font-size: 12px;
+        font-weight: 400;
+    }}
+    QPushButton#appleSegBtn:hover {{
+        color: {t['text']};
+    }}
+    QPushButton#appleSegBtn:checked {{
+        background-color: {t['surface']};
+        color: {t['text']};
+        border: 1px solid {t['border']};
+        font-weight: 500;
+    }}
+    QPushButton#appleSegBtn:disabled {{
+        color: {t['muted']};
+    }}
+    QPushButton#appleTimeBtn {{
+        background-color: {t['surface_subtle']};
+        color: {t['text']};
+        border: 1px solid {t['border']};
+        border-radius: 9px;
+        padding: 5px 24px 5px 11px;
+        font-size: 13px;
+        font-weight: 500;
+        text-align: left;
+    }}
+    QPushButton#appleTimeBtn:hover {{
+        background-color: {t['surface_hover']};
+        border-color: {t['accent']};
+    }}
+    QPushButton#appleTimeBtn:disabled {{
+        color: {t['muted']};
+    }}
+    QFrame#appleTimePopup {{
+        background-color: {t['menu_bg']};
+        border: 1px solid {t['border']};
+        border-radius: 14px;
+    }}
+    QLabel#appleTimePopupTitle {{
+        color: {t['muted']};
+        font-size: 12px;
+        font-weight: 500;
+        background: transparent;
+    }}
+    QLabel#appleTimePopupPreview {{
+        color: {t['accent']};
+        font-size: 14px;
+        font-weight: 600;
+        background: transparent;
+    }}
+    QListWidget#appleTimeColumn {{
+        background-color: {t['surface_subtle']};
+        border: 1px solid {t['border']};
+        border-radius: 9px;
+        padding: 3px;
+        outline: none;
+    }}
+    QListWidget#appleTimeColumn::item {{
+        padding: 5px 8px;
+        border-radius: 6px;
+        color: {t['text']};
+        font-size: 13px;
+    }}
+    QListWidget#appleTimeColumn::item:selected {{
+        background-color: {t['accent']};
+        color: #FFFFFF;
+        font-weight: 500;
+    }}
+    QPushButton#appleTimeConfirmBtn {{
+        background-color: {t['break_accent']};
+        color: #FFFFFF;
+        border: none;
+        border-radius: 9px;
+        padding: 6px 12px;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+    QPushButton#appleTimeConfirmBtn:hover {{
+        background-color: {t['leaf_stem']};
+    }}
+    QSlider::groove:horizontal {{
+        border: none;
+        height: 4px;
+        background: {t['progress_bg']};
+        border-radius: 2px;
+    }}
+    QSlider::sub-page:horizontal {{
+        background: {t['break_accent']};
+        border-radius: 2px;
+    }}
+    QSlider::handle:horizontal {{
+        background: #FFFFFF;
+        border: 1px solid {t['border']};
+        width: 14px;
+        height: 14px;
+        margin: -5px 0;
+        border-radius: 7px;
+    }}
+    QSlider::handle:horizontal:hover {{
+        border-color: {t['accent']};
+    }}
     """

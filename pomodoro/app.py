@@ -16,10 +16,12 @@ from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 from .agent.engine import AgentEngine
 from .agent.llm_client import DeepSeekClient
 from .agent.tools import ToolExecutor
+from .core.focus_reminder import StartFocusReminderEngine
 from .core.monitor_rules import MonitorRuleEngine
 from .core.pomodoro_service import PomodoroService
 from .core.project_service import ProjectService
 from .core.task_service import TaskService
+from .focus_reminder_card import StartFocusReminderCard
 from .gift_profile import format_app_title
 from .settings import Settings
 from .settings_dialog import SettingsDialog
@@ -82,15 +84,24 @@ class TrayController:
         self._engine = engine
         self._settings = settings
         self._sound = SoundPlayer(settings)
+        self._reminder_engine = StartFocusReminderEngine(self._settings.as_dict)
+        self._reminder_card = StartFocusReminderCard()
+        self._reminder_card.start_focus_requested.connect(self._on_reminder_start)
+        self._reminder_card.snooze_requested.connect(self._on_reminder_snooze)
+        self._reminder_card.pause_today_requested.connect(self._on_reminder_pause_today)
+        self._reminder_card.dismissed.connect(self._on_reminder_dismissed)
 
         self._tray = QSystemTrayIcon(_icon(), self._window)
         self.sync_branding()
 
         menu = QMenu()
+        menu.aboutToShow.connect(self._sync_reminder_menu_text)
         self._show_action = QAction("显示主窗口", self._window)
         self._show_action.triggered.connect(self._show_window)
         self._pause_action = QAction("暂停 / 继续", self._window)
         self._pause_action.triggered.connect(self._engine.toggle_pause)
+        self._reminder_toggle_action = QAction("今日暂停开番茄提醒", self._window)
+        self._reminder_toggle_action.triggered.connect(self._toggle_reminder_today)
 
         self._theme_menu = menu.addMenu("切换皮肤")
         self._theme_actions: Dict[str, QAction] = {}
@@ -109,6 +120,7 @@ class TrayController:
         for action in (
             self._show_action,
             self._pause_action,
+            self._reminder_toggle_action,
             self._settings_action,
             self._quit_action,
         ):
@@ -117,6 +129,7 @@ class TrayController:
         self._tray.setContextMenu(menu)
         self._tray.activated.connect(self._on_activated)
 
+        self._engine.phase_changed.connect(self._on_phase_changed)
         self._engine.phase_finished.connect(self._notify)
         self._window.theme_changed.connect(self._sync_theme_from_ui)
         self._window.branding_changed.connect(self.sync_branding)
@@ -140,9 +153,65 @@ class TrayController:
             event.accept()
 
     def _quit(self) -> None:
+        self._reminder_card.dismiss_silently()
         self._window.hide_capsule()
         self._tray.hide()
         self._app.quit()
+
+    def _sync_reminder_menu_text(self) -> None:
+        if self._reminder_engine.is_paused_today():
+            self._reminder_toggle_action.setText("恢复开番茄提醒")
+        else:
+            self._reminder_toggle_action.setText("今日暂停开番茄提醒")
+
+    def _toggle_reminder_today(self) -> None:
+        if self._reminder_engine.is_paused_today():
+            self._reminder_engine.resume_today()
+        else:
+            self._reminder_card.dismiss_silently()
+            self._reminder_engine.set_card_visible(False)
+            self._reminder_engine.pause_today()
+        self._sync_reminder_menu_text()
+
+    def _on_phase_changed(self, phase: Phase) -> None:
+        if phase != Phase.IDLE:
+            self._reminder_card.dismiss_silently()
+            self._reminder_engine.set_card_visible(False)
+            self._reminder_engine.reset_interval()
+
+    def poll_focus_reminder(self) -> None:
+        ev = self._reminder_engine.poll(
+            is_pomodoro_idle=(self._engine.phase == Phase.IDLE)
+        )
+        if ev is None:
+            return
+        task_title, focus_minutes = self._window.get_pending_focus_preview()
+        self._reminder_engine.set_card_visible(True)
+        self._sound.play(kind="break")
+        self._reminder_card.show_reminder(
+            headline=str(ev.get("headline") or "来一轮专注吧 🍅"),
+            task_title=task_title,
+            focus_minutes=focus_minutes,
+            preview=False,
+        )
+
+    def _on_reminder_start(self) -> None:
+        self._reminder_engine.set_card_visible(False)
+        self._reminder_engine.reset_interval()
+        self._window.start_focus_from_reminder()
+
+    def _on_reminder_snooze(self, minutes: int) -> None:
+        self._reminder_engine.set_card_visible(False)
+        self._reminder_engine.snooze(minutes=minutes)
+
+    def _on_reminder_pause_today(self) -> None:
+        self._reminder_engine.set_card_visible(False)
+        self._reminder_engine.pause_today()
+        self._sync_reminder_menu_text()
+
+    def _on_reminder_dismissed(self) -> None:
+        self._reminder_engine.set_card_visible(False)
+        self._reminder_engine.reset_interval()
 
     def _app_title(self) -> str:
         return format_app_title(str(self._settings.user_name or "").strip())
@@ -185,17 +254,24 @@ class TrayController:
             action.setChecked(k == active_key)
 
     def open_settings(self) -> None:
+        self._reminder_card.dismiss_silently()
+        self._reminder_engine.set_card_visible(False)
         dialog = SettingsDialog(
             self._settings,
             self._window,
             on_preview_sound=lambda vol: self._sound.play(
                 kind="focus", volume_override=vol
             ),
+            on_preview_reminder_sound=lambda vol: self._sound.play(
+                kind="break", volume_override=vol
+            ),
+            focus_preview_getter=self._window.get_pending_focus_preview,
         )
         if dialog.exec():
             self._apply_theme()
             self._sync_checks(self._settings.theme)
             self.sync_branding()
+            self._reminder_engine.reset_interval()
             self._window.sync_from_settings()
             self._window.dial.update()
 
@@ -347,6 +423,11 @@ def main() -> None:
     monitor_timer.setInterval(60_000)
     monitor_timer.timeout.connect(_on_scheduled_tick)
     monitor_timer.start()
+
+    reminder_timer = QTimer(app)
+    reminder_timer.setInterval(15_000)
+    reminder_timer.timeout.connect(tray.poll_focus_reminder)
+    reminder_timer.start()
 
     tray._apply_theme()
     tray.show()

@@ -137,3 +137,94 @@ def build_gear_icon(color_hex: str, size: int = 16) -> QIcon:
     painter.end()
 
     return QIcon(pixmap)
+
+
+def _render_stroke_icon(color_hex: str, size: int, draw_fn) -> QIcon:
+    """Shared high-DPI stroke icon helper using rounded Apple-thin line caps."""
+    dpr = 2
+    px = max(12, int(size))
+    pixmap = QPixmap(px * dpr, px * dpr)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(float(dpr))
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(
+        QColor(color_hex),
+        1.4,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    draw_fn(painter, float(px), QColor(color_hex))
+    painter.end()
+    return QIcon(pixmap)
+
+
+def build_clock_icon(color_hex: str, size: int = 15) -> QIcon:
+    """绘制苹果风细线条时钟图标（番茄节奏）。"""
+    def _draw(painter: QPainter, s: float, _color: QColor) -> None:
+        c = s / 2.0
+        r = s * 0.36
+        painter.drawEllipse(QPointF(c, c), r, r)
+        painter.drawLine(QPointF(c, c - r * 0.56), QPointF(c, c))
+        painter.drawLine(QPointF(c, c), QPointF(c + r * 0.45, c + r * 0.16))
+
+    return _render_stroke_icon(color_hex, size, _draw)
+
+
+def build_bell_icon(color_hex: str, size: int = 15) -> QIcon:
+    """绘制苹果风细线条铃铛图标（开番茄提醒）。"""
+    def _draw(painter: QPainter, s: float, _color: QColor) -> None:
+        c = s / 2.0
+        path = QPainterPath()
+        path.moveTo(s * 0.25, s * 0.68)
+        path.cubicTo(s * 0.27, s * 0.38, s * 0.34, s * 0.22, c, s * 0.22)
+        path.cubicTo(s * 0.66, s * 0.22, s * 0.73, s * 0.38, s * 0.75, s * 0.68)
+        path.lineTo(s * 0.82, s * 0.73)
+        path.lineTo(s * 0.18, s * 0.73)
+        path.closeSubpath()
+        painter.drawPath(path)
+        painter.drawLine(QPointF(c, s * 0.14), QPointF(c, s * 0.21))
+        painter.drawArc(
+            QRectF(c - s * 0.09, s * 0.72, s * 0.18, s * 0.14),
+            0,
+            -180 * 16,
+        )
+
+    return _render_stroke_icon(color_hex, size, _draw)
+
+
+def build_palette_icon(color_hex: str, size: int = 15) -> QIcon:
+    """绘制苹果风细线条滑块/外观图标（外观与提示）。"""
+    def _draw(painter: QPainter, s: float, color: QColor) -> None:
+        # Three crisp horizontal sliders look cleaner at 15px than complex palettes
+        rows = ((0.30, 0.38), (0.50, 0.66), (0.70, 0.44))
+        for ry, kx in rows:
+            y = s * ry
+            r = s * 0.085
+            painter.drawLine(QPointF(s * 0.16, y), QPointF(s * kx - r, y))
+            painter.drawLine(QPointF(s * kx + r, y), QPointF(s * 0.84, y))
+            painter.setBrush(color)
+            painter.drawEllipse(QPointF(s * kx, y), r, r)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    return _render_stroke_icon(color_hex, size, _draw)
+
+
+def build_pulse_icon(color_hex: str, size: int = 15) -> QIcon:
+    """绘制苹果风细线条心电脉冲图标（主动监测）。"""
+    def _draw(painter: QPainter, s: float, _color: QColor) -> None:
+        path = QPainterPath()
+        path.moveTo(s * 0.12, s * 0.54)
+        path.lineTo(s * 0.30, s * 0.54)
+        path.lineTo(s * 0.41, s * 0.24)
+        path.lineTo(s * 0.55, s * 0.76)
+        path.lineTo(s * 0.67, s * 0.43)
+        path.lineTo(s * 0.74, s * 0.54)
+        path.lineTo(s * 0.88, s * 0.54)
+        painter.drawPath(path)
+
+    return _render_stroke_icon(color_hex, size, _draw)

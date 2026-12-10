@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
+from .core.focus_reminder import normalize_hhmm, normalize_schedule_times
 from .gift_profile import RECIPIENT_NAME
 
 DEFAULTS: Dict[str, Any] = {
@@ -41,6 +42,14 @@ DEFAULTS: Dict[str, Any] = {
     "focus_always_on_top": True,
     "idle_check_enabled": True,
     "idle_threshold_minutes": 3,
+    # Start-Focus Reminder (pure local, zero token)
+    "focus_reminder_interval_enabled": True,
+    "focus_reminder_interval_minutes": 60,
+    "focus_reminder_schedule_enabled": False,
+    "focus_reminder_schedule_times": ["09:30", "14:00"],
+    "focus_reminder_active_hours_enabled": True,
+    "focus_reminder_active_start": "09:00",
+    "focus_reminder_active_end": "21:00",
     "focus_window_pos": None,
     "capsule_window_pos": None,
     "window_width": 1160,
@@ -57,6 +66,8 @@ LONG_BREAK_OPTIONS = [10, 15, 20, 30]
 LONG_BREAK_ROUNDS_OPTIONS = [2, 3, 4, 5, 6]
 # 离席回归确认阈值（分钟）
 IDLE_THRESHOLD_OPTIONS = [3, 5, 10]
+# 开番茄空闲提醒常用间隔（分钟）
+FOCUS_REMINDER_INTERVAL_OPTIONS = [30, 45, 60, 90, 120]
 # 待办列表视角与排序模式
 TODO_SORT_MODES = ("project", "urgency", "time")
 
@@ -118,6 +129,27 @@ class Settings:
         except (TypeError, ValueError):
             vol_val = 30
         self._data["sound_volume"] = max(0, min(100, vol_val))
+
+        try:
+            rem_min = int(self._data.get("focus_reminder_interval_minutes", 60))
+        except (TypeError, ValueError):
+            rem_min = 60
+        self._data["focus_reminder_interval_minutes"] = max(10, min(240, rem_min))
+
+        raw_slots = self._data.get("focus_reminder_schedule_times")
+        if isinstance(raw_slots, (list, tuple)):
+            self._data["focus_reminder_schedule_times"] = normalize_schedule_times(
+                raw_slots
+            )
+        else:
+            self._data["focus_reminder_schedule_times"] = ["09:30", "14:00"]
+
+        self._data["focus_reminder_active_start"] = (
+            normalize_hhmm(self._data.get("focus_reminder_active_start")) or "09:00"
+        )
+        self._data["focus_reminder_active_end"] = (
+            normalize_hhmm(self._data.get("focus_reminder_active_end")) or "21:00"
+        )
 
     def save(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
