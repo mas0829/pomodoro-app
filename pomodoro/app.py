@@ -21,6 +21,7 @@ from .core.monitor_rules import MonitorRuleEngine
 from .core.pomodoro_service import PomodoroService
 from .core.project_service import ProjectService
 from .core.task_service import TaskService
+from .core.updater import ReleaseInfo, is_newer_version, should_auto_prompt
 from .focus_reminder_card import StartFocusReminderCard
 from .gift_profile import format_app_title
 from .settings import Settings
@@ -30,6 +31,8 @@ from .storage.db import SQLiteManager
 from .theme import build_qss, theme_names
 from .timer import Phase, TimerEngine
 from .ui import MainWindow
+from .update_dialog import UpdateCheckWorker, UpdateDialog, UpdateNoticeCard
+from .version import APP_VERSION
 
 PHASE_MESSAGE = {
     Phase.FOCUS: "专注结束，休息一下吧 🍅",
@@ -91,6 +94,13 @@ class TrayController:
         self._reminder_card.pause_today_requested.connect(self._on_reminder_pause_today)
         self._reminder_card.dismissed.connect(self._on_reminder_dismissed)
 
+        self._update_card = UpdateNoticeCard()
+        self._update_card.view_update_requested.connect(self.open_update_dialog)
+        self._update_card.skip_version_requested.connect(self._on_skip_update_version)
+        self._update_worker: Optional[UpdateCheckWorker] = None
+        self._update_check_manual = False
+        self._pending_update: Optional[ReleaseInfo] = None
+
         self._tray = QSystemTrayIcon(_icon(), self._window)
         self.sync_branding()
 
@@ -114,6 +124,8 @@ class TrayController:
 
         self._settings_action = QAction("偏好与模型设置…", self._window)
         self._settings_action.triggered.connect(self.open_settings)
+        self._check_update_action = QAction("检查更新…", self._window)
+        self._check_update_action.triggered.connect(self.check_updates_manual)
         self._quit_action = QAction("退出", self._window)
         self._quit_action.triggered.connect(self._quit)
 
@@ -122,6 +134,7 @@ class TrayController:
             self._pause_action,
             self._reminder_toggle_action,
             self._settings_action,
+            self._check_update_action,
             self._quit_action,
         ):
             menu.addAction(action)
@@ -154,9 +167,101 @@ class TrayController:
 
     def _quit(self) -> None:
         self._reminder_card.dismiss_silently()
+        self._update_card.dismiss_silently()
+        if self._update_worker is not None and self._update_worker.isRunning():
+            self._update_worker.wait(1000)
         self._window.hide_capsule()
         self._tray.hide()
         self._app.quit()
+
+    def schedule_startup_update_check(self) -> None:
+        if bool(getattr(self._settings, "auto_check_updates", True)):
+            QTimer.singleShot(5000, self.check_updates_auto)
+
+    def check_updates_auto(self) -> None:
+        if not bool(getattr(self._settings, "auto_check_updates", True)):
+            return
+        self._start_update_check(manual=False)
+
+    def check_updates_manual(self) -> None:
+        self._start_update_check(manual=True)
+
+    def _start_update_check(self, manual: bool) -> None:
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
+        self._update_check_manual = bool(manual)
+        self._update_worker = UpdateCheckWorker(self._window)
+        self._update_worker.result_ready.connect(self._on_update_check_finished)
+        self._update_worker.start()
+
+    def _on_update_check_finished(self, info: object, err: str) -> None:
+        manual = self._update_check_manual
+        self._update_check_manual = False
+
+        if not isinstance(info, ReleaseInfo):
+            if manual:
+                QMessageBox.information(
+                    self._window,
+                    "检查更新",
+                    err or "暂时无法连接到 GitHub 检查更新，请稍后再试。",
+                )
+            return
+
+        if not is_newer_version(info.version, APP_VERSION):
+            if manual:
+                QMessageBox.information(
+                    self._window,
+                    "检查更新",
+                    f"当前已是最新版本（v{APP_VERSION}）。",
+                )
+            return
+
+        if manual:
+            self.open_update_dialog(info)
+            return
+
+        if not should_auto_prompt(
+            info.version,
+            local_version=APP_VERSION,
+            skipped_version=str(getattr(self._settings, "skipped_update_version", "")),
+            last_prompt_iso=str(getattr(self._settings, "last_update_prompt_at", "")),
+        ):
+            return
+
+        if self._engine.phase != Phase.IDLE or self._reminder_card.isVisible():
+            self._pending_update = info
+            return
+
+        self._show_update_notice_card(info)
+
+    def _show_update_notice_card(self, info: ReleaseInfo) -> None:
+        self._pending_update = None
+        self._settings.set(
+            "last_update_prompt_at", datetime.now().isoformat(timespec="seconds")
+        )
+        self._update_card.show_release(info)
+
+    def _on_skip_update_version(self, version: str) -> None:
+        self._pending_update = None
+        self._settings.set("skipped_update_version", str(version or "").strip())
+
+    def open_update_dialog(
+        self, release: object, dialog_parent: Optional[object] = None
+    ) -> None:
+        if not isinstance(release, ReleaseInfo):
+            return
+        self._update_card.dismiss_silently()
+        self._pending_update = None
+        parent_widget = dialog_parent if dialog_parent is not None else self._window
+        dlg = UpdateDialog(
+            release,
+            self._settings,
+            is_focus_busy_getter=lambda: self._engine.phase == Phase.FOCUS,
+            on_skip_version=self._on_skip_update_version,
+            on_apply_and_quit=self._quit,
+            parent=parent_widget,
+        )
+        dlg.exec()
 
     def _sync_reminder_menu_text(self) -> None:
         if self._reminder_engine.is_paused_today():
@@ -178,6 +283,18 @@ class TrayController:
             self._reminder_card.dismiss_silently()
             self._reminder_engine.set_card_visible(False)
             self._reminder_engine.reset_interval()
+            self._update_card.dismiss_silently()
+        elif self._pending_update is not None and not self._reminder_card.isVisible():
+            pending = self._pending_update
+            if should_auto_prompt(
+                pending.version,
+                local_version=APP_VERSION,
+                skipped_version=str(getattr(self._settings, "skipped_update_version", "")),
+                last_prompt_iso=str(getattr(self._settings, "last_update_prompt_at", "")),
+            ):
+                self._show_update_notice_card(pending)
+            else:
+                self._pending_update = None
 
     def poll_focus_reminder(self) -> None:
         ev = self._reminder_engine.poll(
@@ -256,6 +373,7 @@ class TrayController:
     def open_settings(self) -> None:
         self._reminder_card.dismiss_silently()
         self._reminder_engine.set_card_visible(False)
+        self._update_card.dismiss_silently()
         dialog = SettingsDialog(
             self._settings,
             self._window,
@@ -266,6 +384,9 @@ class TrayController:
                 kind="break", volume_override=vol
             ),
             focus_preview_getter=self._window.get_pending_focus_preview,
+            on_open_update_dialog=lambda rel, parent_w: self.open_update_dialog(
+                rel, dialog_parent=parent_w
+            ),
         )
         if dialog.exec():
             self._apply_theme()
@@ -433,5 +554,6 @@ def main() -> None:
     tray.show()
     window.show()
     QTimer.singleShot(250, window.maybe_show_welcome_once)
+    tray.schedule_startup_update_check()
 
     sys.exit(app.exec())

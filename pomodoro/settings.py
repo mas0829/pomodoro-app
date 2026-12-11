@@ -50,6 +50,10 @@ DEFAULTS: Dict[str, Any] = {
     "focus_reminder_active_hours_enabled": True,
     "focus_reminder_active_start": "09:00",
     "focus_reminder_active_end": "21:00",
+    # App Self-Update
+    "auto_check_updates": True,
+    "skipped_update_version": "",
+    "last_update_prompt_at": "",
     "focus_window_pos": None,
     "capsule_window_pos": None,
     "window_width": 1160,

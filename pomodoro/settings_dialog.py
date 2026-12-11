@@ -2,9 +2,10 @@ from __future__ import annotations
 
 """macOS System-Settings-style preferences dialog with Apple-minimalist controls."""
 
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
-from PyQt6.QtCore import QSize, Qt, QThread, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -35,11 +36,13 @@ from .core.focus_reminder import (
     normalize_hhmm,
     normalize_schedule_times,
 )
+from .core.updater import ReleaseInfo, is_newer_version
 from .focus_reminder_card import StartFocusReminderCard
 from .icons import (
     build_bell_icon,
     build_clock_icon,
     build_gemini_sparkle_icon,
+    build_info_icon,
     build_palette_icon,
     build_pulse_icon,
 )
@@ -53,6 +56,8 @@ from .settings import (
 )
 from .sound import SoundPlayer
 from .theme import get_theme, theme_names
+from .update_dialog import UpdateCheckWorker, UpdateDialog
+from .version import APP_VERSION, GITHUB_REPO_URL
 
 _PILL_SHORT_LABELS = {
     30: "30分",
@@ -83,12 +88,14 @@ class SettingsDialog(QDialog):
         on_preview_sound: Optional[Callable[[int], None]] = None,
         on_preview_reminder_sound: Optional[Callable[[int], None]] = None,
         focus_preview_getter: Optional[Callable[[], Tuple[str, int]]] = None,
+        on_open_update_dialog: Optional[Callable[[ReleaseInfo, QWidget], None]] = None,
     ) -> None:
         super().__init__(parent)
         self._settings = settings
         self._on_preview_sound_cb = on_preview_sound
         self._on_preview_reminder_sound_cb = on_preview_reminder_sound
         self._focus_preview_getter = focus_preview_getter
+        self._on_open_update_dialog_cb = on_open_update_dialog
         self._fallback_sound_player: Optional[SoundPlayer] = None
         self._preview_card: Optional[StartFocusReminderCard] = None
         self._schedule_popup = None
@@ -96,6 +103,8 @@ class SettingsDialog(QDialog):
         self._toggles: List[AppleToggleSwitch] = []
         self._nav_buttons: List[QPushButton] = []
         self._test_thread: Optional[_ConnectionTestThread] = None
+        self._update_check_worker: Optional[UpdateCheckWorker] = None
+        self._found_release: Optional[ReleaseInfo] = None
 
         self.setObjectName("settingsDialog")
         self.setWindowTitle("偏好设置")
@@ -247,6 +256,7 @@ class SettingsDialog(QDialog):
             ("外观与提示", build_palette_icon(icon_color, 15)),
             ("DeepSeek 模型", build_gemini_sparkle_icon(15)),
             ("主动监测", build_pulse_icon(icon_color, 15)),
+            ("关于与更新", build_info_icon(icon_color, 15)),
         ]
 
         nav_group = QButtonGroup(self)
@@ -276,6 +286,7 @@ class SettingsDialog(QDialog):
         self._pages_stack.addWidget(self._build_page_appearance())
         self._pages_stack.addWidget(self._build_page_llm())
         self._pages_stack.addWidget(self._build_page_monitor())
+        self._pages_stack.addWidget(self._build_page_about())
         body.addWidget(self._pages_stack, stretch=1)
 
         outer.addLayout(body, stretch=1)
@@ -699,6 +710,88 @@ class SettingsDialog(QDialog):
         lay.addStretch(1)
         return scroll
 
+    def _build_page_about(self) -> QScrollArea:
+        scroll, lay = self._make_page_scroll(
+            "关于与更新",
+            "查看当前版本、联网检查 GitHub 最新发布与数据存储说明",
+        )
+
+        self._add_section_label(lay, "应用信息")
+        _c1, c1_lay = self._create_group_card(lay)
+
+        ver_badge = QLabel(f"v{APP_VERSION}")
+        ver_badge.setObjectName("updateVersionBadge")
+        self._add_card_row(
+            c1_lay,
+            "小李AI番茄钟",
+            ver_badge,
+            subtitle="当前运行版本 · 本地桌面端",
+            add_divider=False,
+        )
+
+        repo_btn = QPushButton("打开主页")
+        repo_btn.setObjectName("toolbarBtn")
+        repo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        repo_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(GITHUB_REPO_URL)))
+        self._add_card_row(
+            c1_lay,
+            "GitHub 开源仓库",
+            repo_btn,
+            subtitle="mas0829/pomodoro-app",
+        )
+
+        self._add_section_label(lay, "软件更新")
+        _c2, c2_lay = self._create_group_card(lay)
+
+        self.auto_update_check = self._new_toggle()
+        self._add_card_row(
+            c2_lay,
+            "启动时自动检查更新",
+            self.auto_update_check,
+            subtitle="启动 5 秒后静默查询 GitHub，断网或专注期间绝不打扰",
+            add_divider=False,
+        )
+
+        upd_widget = QWidget()
+        upd_widget.setObjectName("transparentContainer")
+        upd_row = QHBoxLayout(upd_widget)
+        upd_row.setContentsMargins(0, 0, 0, 0)
+        upd_row.setSpacing(8)
+
+        self.update_status_label = QLabel("点击右侧检查最新版本", upd_widget)
+        self.update_status_label.setObjectName("settingsRowSubtitle")
+        self.update_status_label.setWordWrap(True)
+        upd_row.addWidget(self.update_status_label)
+
+        self.open_update_btn = QPushButton("查看并更新", upd_widget)
+        self.open_update_btn.setObjectName("primaryButton")
+        self.open_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_update_btn.setVisible(False)
+        self.open_update_btn.clicked.connect(self._on_open_found_update)
+        upd_row.addWidget(self.open_update_btn)
+
+        self.check_update_btn = QPushButton("立即检查", upd_widget)
+        self.check_update_btn.setObjectName("toolbarBtn")
+        self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_update_btn.clicked.connect(self._on_check_updates_clicked)
+        upd_row.addWidget(self.check_update_btn)
+
+        self._add_card_row(
+            c2_lay,
+            "版本检测",
+            upd_widget,
+            subtitle="自动跟随系统代理直连 GitHub Releases",
+        )
+
+        data_hint = QLabel(
+            "所有项目、文稿链接、待办记录与设置保存在本机 .workbuddy 目录，升级新版程序不会丢失数据。"
+        )
+        data_hint.setObjectName("settingsRowSubtitle")
+        data_hint.setWordWrap(True)
+        lay.addWidget(data_hint)
+        lay.addStretch(1)
+        return scroll
+
     def _toggle_key_visibility(self, checked: bool) -> None:
         self.api_key_edit.setEchoMode(
             QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
@@ -803,6 +896,11 @@ class SettingsDialog(QDialog):
             normalize_hhmm(str(self._settings.r3_daily_review_time)) or "21:00"
         )
         self._sync_monitor_controls_enabled(mon_on)
+
+        # Page 5: About & Updates
+        self.auto_update_check.setChecked(
+            bool(getattr(self._settings, "auto_check_updates", True))
+        )
 
     def _sync_idle_row_visibility(self, enabled: bool) -> None:
         self._idle_threshold_row.setVisible(bool(enabled))
@@ -949,6 +1047,44 @@ class SettingsDialog(QDialog):
     def _dismiss_preview_card(self) -> None:
         if self._preview_card is not None:
             self._preview_card.dismiss_silently()
+        if self._update_check_worker is not None and self._update_check_worker.isRunning():
+            self._update_check_worker.wait(1000)
+
+    def _on_check_updates_clicked(self) -> None:
+        if self._update_check_worker is not None and self._update_check_worker.isRunning():
+            return
+        self.check_update_btn.setEnabled(False)
+        self.open_update_btn.setVisible(False)
+        self.update_status_label.setText("正在检查…")
+
+        self._update_check_worker = UpdateCheckWorker(self)
+        self._update_check_worker.result_ready.connect(self._on_settings_update_checked)
+        self._update_check_worker.start()
+
+    def _on_settings_update_checked(self, info: object, err: str) -> None:
+        self.check_update_btn.setEnabled(True)
+        if isinstance(info, ReleaseInfo):
+            if is_newer_version(info.version, APP_VERSION):
+                self._found_release = info
+                self.update_status_label.setText(f"发现新版 v{info.version}")
+                self.open_update_btn.setVisible(True)
+            else:
+                self._found_release = None
+                self.open_update_btn.setVisible(False)
+                self.update_status_label.setText(f"已是最新版 v{APP_VERSION}")
+        else:
+            self._found_release = None
+            self.open_update_btn.setVisible(False)
+            self.update_status_label.setText(err or "检查失败，请稍后重试")
+
+    def _on_open_found_update(self) -> None:
+        if self._found_release is None:
+            return
+        if self._on_open_update_dialog_cb is not None:
+            self._on_open_update_dialog_cb(self._found_release, self)
+            return
+        dlg = UpdateDialog(self._found_release, self._settings, parent=self)
+        dlg.exec()
 
     def _on_test_connection(self) -> None:
         temp_key = self.api_key_edit.text().strip()
@@ -1010,6 +1146,7 @@ class SettingsDialog(QDialog):
                 "focus_reminder_active_hours_enabled": self.rem_active_check.isChecked(),
                 "focus_reminder_active_start": self.rem_active_start_btn.time_str(),
                 "focus_reminder_active_end": self.rem_active_end_btn.time_str(),
+                "auto_check_updates": self.auto_update_check.isChecked(),
             }
         )
         self._settings.set_api_key(self.api_key_edit.text().strip())

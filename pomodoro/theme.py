@@ -1804,4 +1804,32 @@ def build_qss(key: str) -> str:
     QSlider::handle:horizontal:hover {{
         border-color: {t['accent']};
     }}
+    QLabel#updateVersionBadge {{
+        background-color: {t['badge_bg']};
+        color: {t['badge_text']};
+        border-radius: 7px;
+        padding: 3px 9px;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+    QFrame#updateNotesCard {{
+        background-color: {t['surface']};
+        border: 1px solid {t['border']};
+        border-radius: 13px;
+    }}
+    QTextBrowser#updateNotesView {{
+        background: transparent;
+        border: none;
+        color: {t['text']};
+        font-size: 13px;
+    }}
+    QProgressBar#updateProgressBar {{
+        background-color: {t['progress_bg']};
+        border: none;
+        border-radius: 4px;
+    }}
+    QProgressBar#updateProgressBar::chunk {{
+        background-color: {t['break_accent']};
+        border-radius: 4px;
+    }}
     """

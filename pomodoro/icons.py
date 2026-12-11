@@ -228,3 +228,17 @@ def build_pulse_icon(color_hex: str, size: int = 15) -> QIcon:
         painter.drawPath(path)
 
     return _render_stroke_icon(color_hex, size, _draw)
+
+
+def build_info_icon(color_hex: str, size: int = 15) -> QIcon:
+    """绘制苹果风细线条信息圆圈图标（关于与更新）。"""
+    def _draw(painter: QPainter, s: float, color: QColor) -> None:
+        c = s / 2.0
+        r = s * 0.36
+        painter.drawEllipse(QPointF(c, c), r, r)
+        painter.drawLine(QPointF(c, s * 0.46), QPointF(c, s * 0.68))
+        painter.setBrush(color)
+        painter.drawEllipse(QPointF(c, s * 0.33), 0.75, 0.75)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    return _render_stroke_icon(color_hex, size, _draw)
